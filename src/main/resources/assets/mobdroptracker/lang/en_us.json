@@ -1,0 +1,24 @@
+{
+  "key.category.mobdroptracker.general": "Mob Drop Tracker",
+  "key.mobdroptracker.toggle_tracking": "Toggle Drop Tracking",
+  "key.mobdroptracker.toggle_hud": "Toggle Status HUD",
+
+  "mobdroptracker.configuration.title": "Mob Drop Tracker Settings",
+  "mobdroptracker.configuration.section.mobdroptracker.client.toml": "Tracker Settings",
+  "mobdroptracker.configuration.section.mobdroptracker.client.toml.title": "Tracker Settings",
+  "mobdroptracker.configuration.defaultEnabled": "Start Enabled on Launch",
+  "mobdroptracker.configuration.showHud": "Show Corner Status HUD",
+  "mobdroptracker.configuration.trackWorldDrops": "Track Ground Drops",
+  "mobdroptracker.configuration.trackInventoryDrops": "Track Direct Inventory Drops",
+  "mobdroptracker.configuration.trackSeenMobs": "Track Seen Mob Species",
+  "mobdroptracker.configuration.trackNonHostileMobs": "Track Non-Hostile Mobs",
+  "mobdroptracker.configuration.killEngagementTimeoutMs": "Kill Attribution Timeout (ms)",
+  "mobdroptracker.configuration.dropAttributionWindowMs": "Drop Attribution Window (ms)",
+  "mobdroptracker.configuration.worldDropRadius": "World Drop Match Radius (blocks)",
+  "mobdroptracker.configuration.outputSubfolder": "Output Folder Name",
+  "mobdroptracker.configuration.exportExcelXlsx": "Real-Time Excel (.xlsx) Export",
+  "mobdroptracker.configuration.googleSheetWebhookUrl": "Google Sheet Web App URL",
+  "mobdroptracker.configuration.googleSheetSecret": "Google Sheet Secret Token",
+  "mobdroptracker.configuration.googleSheetMinIntervalMs": "Google Sheet Sync Interval (ms)",
+  "mobdroptracker.configuration.debugLogging": "Debug Chat Logging"
+}
