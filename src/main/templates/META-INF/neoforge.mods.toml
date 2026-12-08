@@ -6,9 +6,9 @@ version="${mod_version}"
 displayName="${mod_name}"
 authors="KewlT"
 modUrl="https://www.curseforge.com/minecraft/mc-addons/mob-drop-tracker"
-updateJSONURL="https://script.google.com/macros/s/AKfycbxLA3CZ1oHG3cIzPJXU5AaVu7b07UJLzJmh_NdSxr2llvIZfbvCMNyQN6QxtPbORVyn/exec"
+updateJSONURL="https://mob-drop-tracker-api.pandaabear81.workers.dev/version.json"
 description='''
-Client-side toggleable tracker that records mob kills, ground drops, and direct-to-inventory drops to Notepad (.txt) and Excel (.csv) files.
+Client-side toggleable tracker that records anonymized mob kills and drops directly to the Sword Art Offline community drop database (saodrop.pages.dev).
 '''
 
 [[dependencies.${mod_id}]]

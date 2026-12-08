@@ -30,7 +30,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Checks for mod updates via the Google Apps Script update endpoint (backed by CurseForge)
+ * Checks for mod updates via the Cloudflare Workers update endpoint (backed by CurseForge)
  * and NeoForge's VersionChecker, notifying the player in chat and enforcing minVersion cutoffs.
  */
 public final class UpdateChecker {
@@ -156,7 +156,7 @@ public final class UpdateChecker {
     }
 
     private static boolean fetchEndpointUpdateInfo(String current) {
-        String url = GoogleSheetsSync.getWebhookUrl();
+        String url = CommunitySync.getVersionUrl();
         if (url.isEmpty()) {
             return false;
         }

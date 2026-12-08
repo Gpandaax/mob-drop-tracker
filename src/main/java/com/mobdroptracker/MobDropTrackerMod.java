@@ -2,7 +2,6 @@ package com.mobdroptracker;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.brigadier.Command;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.KeyMapping;
@@ -277,14 +276,22 @@ public class MobDropTrackerMod {
                             engine.toggleHud();
                             return Command.SINGLE_SUCCESS;
                         }))
-                        .then(Commands.literal("export").executes(ctx -> {
-                            engine.flushSummariesNow();
-                            sendChat("Exported Excel (.xlsx), CSV, and TXT logs to: " + DropExporter.getOutputDirectory(), ChatFormatting.GREEN);
+                        .then(Commands.literal("sync").executes(ctx -> {
+                            sendChat("Syncing unsent events to community database...", ChatFormatting.AQUA);
+                            DropStats statsRef = engine.getStats();
+                            Thread t = new Thread(() -> {
+                                String result = CommunitySync.pushNowSync(statsRef);
+                                ChatFormatting color = result.startsWith("Synced ") || result.startsWith("All events")
+                                        ? ChatFormatting.GREEN : ChatFormatting.RED;
+                                Minecraft.getInstance().execute(() -> sendChat(result, color));
+                            }, "MobDropTracker-SyncTest");
+                            t.setDaemon(true);
+                            t.start();
                             return Command.SINGLE_SUCCESS;
                         }))
                         .then(Commands.literal("reset").executes(ctx -> {
                             engine.resetSession();
-                            sendChat("Session stats reset (append logs preserved).", ChatFormatting.YELLOW);
+                            sendChat("Session stats reset.", ChatFormatting.YELLOW);
                             return Command.SINGLE_SUCCESS;
                         }))
                         .then(Commands.literal("status").executes(ctx -> {
@@ -301,8 +308,7 @@ public class MobDropTrackerMod {
                                             + " | Kills: " + stats.getTotalKills()
                                             + " | Drops: " + stats.getTotalDropItems()
                                             + " | Seen: " + stats.getSeenMobCount()
-                                            + " | Unsent GSheet: " + stats.getUnsentCount()
-                                            + " | Folder: " + DropExporter.getOutputDirectory(),
+                                            + " | Unsent: " + stats.getUnsentCount(),
                                     UpdateChecker.isBlockedByMinVersion() ? ChatFormatting.RED : ChatFormatting.AQUA);
                             return Command.SINGLE_SUCCESS;
                         }))
@@ -326,35 +332,6 @@ public class MobDropTrackerMod {
                             sendChat("Debug chat logging: " + (next ? "ON" : "OFF"), ChatFormatting.GRAY);
                             return Command.SINGLE_SUCCESS;
                         }))
-                        .then(Commands.literal("gsheet")
-                                .then(Commands.literal("test").executes(ctx -> {
-                                    sendChat("Syncing unsent events to Google Sheets...", ChatFormatting.AQUA);
-                                    DropStats statsRef = engine.getStats();
-                                    Thread t = new Thread(() -> {
-                                        String result = GoogleSheetsSync.pushNowSync(statsRef);
-                                        ChatFormatting color = result.startsWith("Synced ") ? ChatFormatting.GREEN : ChatFormatting.RED;
-                                        Minecraft.getInstance().execute(() -> sendChat(result, color));
-                                    }, "MobDropTracker-GSheetTest");
-                                    t.setDaemon(true);
-                                    t.start();
-                                    return Command.SINGLE_SUCCESS;
-                                }))
-                                .then(Commands.literal("secret")
-                                        .then(Commands.literal("clear").executes(ctx -> {
-                                            ClientConfig.GOOGLE_SHEET_SECRET.set("");
-                                            ClientConfig.SPEC.save();
-                                            sendChat("Cleared Google Sheet secret token.", ChatFormatting.YELLOW);
-                                            return Command.SINGLE_SUCCESS;
-                                        }))
-                                        .then(Commands.argument("token", StringArgumentType.greedyString()).executes(ctx -> {
-                                            String token = StringArgumentType.getString(ctx, "token").trim();
-                                            ClientConfig.GOOGLE_SHEET_SECRET.set(token);
-                                            ClientConfig.SPEC.save();
-                                            sendChat("Saved Google Sheet secret token.", ChatFormatting.GREEN);
-                                            return Command.SINGLE_SUCCESS;
-                                        }))
-                                )
-                        )
         );
     }
 

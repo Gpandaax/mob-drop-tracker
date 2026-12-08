@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light" />
+  <title>Sword Art Offline — Mob Drop Table</title>
+  <meta name="description" content="Community mob drop table, drop rates, item types, rarities, and gear stats for Sword Art Offline." />
+  <link rel="stylesheet" href="styles.css?v=5" />
+</head>
+<body>
+  <div class="page">
+    <section class="notice-card notice-green">
+      <div class="notice-heading">
+        <span class="notice-icon" aria-hidden="true">&#9432;</span>
+        <span>HOW MOB DROP TRACKER SENDS DATA</span>
+      </div>
+      <div class="notice-grid">
+        <div><strong>CurseForge verified:</strong> Official builds are hosted on CurseForge, with source code maintained for inspection.</div>
+        <div><strong>No PC-to-PC connections:</strong> The mod never connects to other players' PCs, opens ports, or uses P2P/LAN networking.</div>
+        <div><strong>Community API only:</strong> Outbound HTTPS requests only go to this Cloudflare Workers database and CurseForge update checks.</div>
+        <div><strong>Anonymized data only:</strong> Only floor, mob name, item name/stats, quantity, and timestamps are sent — player names are always blank.</div>
+      </div>
+    </section>
+
+    <section class="notice-card notice-blue bar-split">
+      <div class="bar-text">
+        <span class="notice-icon" aria-hidden="true">&#9432;</span>
+        <span>Need the Mob Drop Tracker mod? This is the official CurseForge page where you can download and keep it up to date:</span>
+      </div>
+      <a href="https://www.curseforge.com/minecraft/mc-addons/mob-drop-tracker" target="_blank" rel="noopener noreferrer" class="btn-curseforge">
+        Get Mod on CurseForge &#8599;
+      </a>
+    </section>
+
+    <section class="toolbar">
+      <div class="toolbar-left">
+        <span class="toolbar-title">DROP SEARCH</span>
+        <span id="summaryCounts" class="toolbar-counts">Loading...</span>
+      </div>
+
+      <div class="tab-group" role="tablist" aria-label="Area category">
+        <button type="button" class="tab-btn active" data-category="floors">Floors <span class="tab-count" id="countFloors"></span></button>
+        <button type="button" class="tab-btn" data-category="field_dungeons">Field Dungeons <span class="tab-count" id="countDungeons"></span></button>
+        <button type="button" class="tab-btn" data-category="labyrinths">Labyrinths <span class="tab-count" id="countLabyrinths"></span></button>
+      </div>
+
+      <div class="search-box">
+        <span class="search-icon" aria-hidden="true">&#128269;</span>
+        <input id="searchInput" type="search" placeholder="Search item, mob, or floor..." autocomplete="off" />
+      </div>
+
+      <select id="typeFilter" aria-label="Filter by item type">
+        <option value="">All Types</option>
+        <option value="Weapon">Weapon</option>
+        <option value="Armour">Armour</option>
+        <option value="Accessory">Accessory</option>
+        <option value="Consumable">Consumable</option>
+        <option value="Material">Material</option>
+      </select>
+
+      <select id="rarityFilter" aria-label="Filter by rarity">
+        <option value="">All Rarities</option>
+        <option value="Common">Common</option>
+        <option value="Uncommon">Uncommon</option>
+        <option value="Rare">Rare</option>
+        <option value="Epic">Epic</option>
+        <option value="Legendary">Legendary</option>
+      </select>
+    </section>
+
+    <section id="customBanners" class="custom-banners" aria-live="polite"></section>
+
+    <section class="section-bar">
+      <div class="section-bar-left">
+        <span id="sectionTitle" class="section-title">FLOOR DROPS</span>
+        <span id="sectionSubtitle" class="section-subtitle">Overworld, Aincrad Floors, Field Dungeons &amp; Labyrinths</span>
+      </div>
+      <div class="section-bar-right">
+        <span id="filteredCounts" class="section-counts">—</span>
+        <button id="toggleAllBtn" type="button" class="link-action">Collapse All</button>
+        <button id="refreshBtn" type="button" class="link-action">Refresh</button>
+        <a href="/admin" class="btn-admin">Admin</a>
+      </div>
+    </section>
+
+    <main id="floorContainer" class="floor-container" aria-live="polite">
+      <div class="state-box">Loading drop table...</div>
+    </main>
+
+    <footer class="footer">
+      <span id="footerMeta">Sword Art Offline Community Drop Table</span>
+      <span id="footerStats"></span>
+    </footer>
+  </div>
+
+  <script src="app.js?v=5"></script>
+</body>
+</html>

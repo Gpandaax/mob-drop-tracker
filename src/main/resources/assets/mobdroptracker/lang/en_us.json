@@ -15,10 +15,6 @@
   "mobdroptracker.configuration.killEngagementTimeoutMs": "Kill Attribution Timeout (ms)",
   "mobdroptracker.configuration.dropAttributionWindowMs": "Drop Attribution Window (ms)",
   "mobdroptracker.configuration.worldDropRadius": "World Drop Match Radius (blocks)",
-  "mobdroptracker.configuration.outputSubfolder": "Output Folder Name",
-  "mobdroptracker.configuration.exportExcelXlsx": "Real-Time Excel (.xlsx) Export",
-  "mobdroptracker.configuration.googleSheetWebhookUrl": "Google Sheet Web App URL",
-  "mobdroptracker.configuration.googleSheetSecret": "Google Sheet Secret Token",
-  "mobdroptracker.configuration.googleSheetMinIntervalMs": "Google Sheet Sync Interval (ms)",
+  "mobdroptracker.configuration.syncMinIntervalMs": "Community Sync Interval (ms)",
   "mobdroptracker.configuration.debugLogging": "Debug Chat Logging"
 }

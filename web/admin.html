@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SAO Drop Table — Banner &amp; Version Admin</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      font-size: 13.5px;
+      line-height: 1.45;
+    }
+    .wrap { width: min(920px, 95vw); margin: 22px auto 40px; display: flex; flex-direction: column; gap: 14px; }
+    .card { background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 14px 16px; }
+    h1 { margin: 0 0 4px; font-size: 18px; }
+    h2 { margin: 0 0 10px; font-size: 15px; }
+    .muted { color: #64748b; font-size: 12.5px; margin: 0; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+    label { display: block; font-size: 12px; font-weight: 600; color: #334155; margin-bottom: 4px; }
+    input[type="text"], input[type="password"], select, textarea {
+      width: 100%; border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px 9px; font: inherit; background: #fff;
+    }
+    textarea { min-height: 74px; resize: vertical; }
+    button {
+      border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px 12px; font: inherit; font-weight: 600; cursor: pointer; background: #fff;
+    }
+    button:hover { background: #f1f5f9; }
+    .btn-primary { background: #1d5ca8; color: #fff; border-color: #1d5ca8; }
+    .btn-primary:hover { background: #184e90; }
+    .btn-danger { color: #b91c1c; border-color: #fecaca; background: #fef2f2; }
+    .banner-item { border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px; background: #f8fafc; display: flex; flex-direction: column; gap: 9px; }
+    .banner-item + .banner-item { margin-top: 10px; }
+    .status { font-size: 12.5px; font-weight: 600; }
+    .ok { color: #15803d; }
+    .err { color: #b91c1c; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card row" style="justify-content: space-between;">
+      <div>
+        <h1>Drop Table Admin</h1>
+        <p class="muted">Manage custom announcement banners and mod version metadata for <a href="/" target="_blank">saodrop.pages.dev</a>.</p>
+      </div>
+      <a href="/" style="font-weight:600;color:#1d5ca8;text-decoration:none;">&larr; View Live Site</a>
+    </div>
+
+    <div class="card">
+      <h2>1. Connect with Admin Token</h2>
+      <div class="row">
+        <input id="tokenInput" type="password" placeholder="Paste your ADMIN_TOKEN..." style="flex:1 1 280px;" />
+        <button id="connectBtn" type="button" class="btn-primary">Load Settings</button>
+      </div>
+      <div class="row" style="margin-top:8px;justify-content:space-between;">
+        <label style="display:flex;align-items:center;gap:6px;margin:0;font-weight:500;">
+          <input id="rememberToken" type="checkbox" checked />
+          <span>Remember token in this browser</span>
+        </label>
+        <span id="authStatus" class="status"></span>
+      </div>
+    </div>
+
+    <div id="editorSection" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+          <h2 style="margin:0;">2. Custom Banners</h2>
+          <div class="row">
+            <button type="button" id="presetDied">+ "I've Died" Preset</button>
+            <button type="button" id="presetUpdate">+ Urgent Update Preset</button>
+            <button type="button" id="presetReminder">+ Reminder Preset</button>
+          </div>
+        </div>
+        <div id="bannersList"></div>
+        <div class="row" style="justify-content:space-between;margin-top:12px;">
+          <button type="button" id="addBlankBtn">+ Add Empty Banner</button>
+          <div class="row">
+            <span id="bannerStatus" class="status"></span>
+            <button type="button" id="saveBannersBtn" class="btn-primary">Save &amp; Publish Banners</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>3. Mod Version &amp; CurseForge Settings</h2>
+        <div class="grid-2">
+          <div>
+            <label for="latestVersion">Latest Mod Version</label>
+            <input id="latestVersion" type="text" placeholder="1.7.13" />
+          </div>
+          <div>
+            <label for="minVersion">Minimum Allowed Version</label>
+            <input id="minVersion" type="text" placeholder="1.7.10" />
+          </div>
+          <div>
+            <label for="fileUrl">CurseForge Direct File URL</label>
+            <input id="fileUrl" type="text" />
+          </div>
+          <div>
+            <label for="homepage">CurseForge Mod Page URL</label>
+            <input id="homepage" type="text" />
+          </div>
+        </div>
+        <div class="row" style="justify-content:flex-end;margin-top:12px;">
+          <span id="configStatus" class="status"></span>
+          <button type="button" id="saveConfigBtn" class="btn-primary">Save Version Settings</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const API_BASE = "https://mob-drop-tracker-api.pandaabear81.workers.dev";
+    const STORAGE_KEY = "sao_drop_admin_token";
+
+    const els = {
+      tokenInput: document.getElementById("tokenInput"),
+      rememberToken: document.getElementById("rememberToken"),
+      connectBtn: document.getElementById("connectBtn"),
+      authStatus: document.getElementById("authStatus"),
+      editorSection: document.getElementById("editorSection"),
+      bannersList: document.getElementById("bannersList"),
+      bannerStatus: document.getElementById("bannerStatus"),
+      saveBannersBtn: document.getElementById("saveBannersBtn"),
+      addBlankBtn: document.getElementById("addBlankBtn"),
+      presetDied: document.getElementById("presetDied"),
+      presetUpdate: document.getElementById("presetUpdate"),
+      presetReminder: document.getElementById("presetReminder"),
+      latestVersion: document.getElementById("latestVersion"),
+      minVersion: document.getElementById("minVersion"),
+      fileUrl: document.getElementById("fileUrl"),
+      homepage: document.getElementById("homepage"),
+      configStatus: document.getElementById("configStatus"),
+      saveConfigBtn: document.getElementById("saveConfigBtn"),
+    };
+
+    let banners = [];
+
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) {
+      els.tokenInput.value = saved;
+      connect();
+    }
+
+    els.connectBtn.addEventListener("click", connect);
+    els.addBlankBtn.addEventListener("click", () => addBanner({ enabled: true, style: "info", badge: "NOTICE", title: "", body: "" }));
+    els.presetDied.addEventListener("click", () => addBanner({
+      enabled: true,
+      style: "announcement",
+      badge: "COMMUNITY ANNOUNCEMENT",
+      title: "",
+      body: "Hey everyone, I've died! I'd really appreciate it if you could download the mod and collect drop info in my place while I'm out—I'll be back with the global revive!",
+    }));
+    els.presetUpdate.addEventListener("click", () => addBanner({
+      enabled: true,
+      style: "urgent",
+      badge: "URGENT",
+      title: "The mod has been updated to a new version. Please update when you get the chance.",
+      body: "Changelog line 1\nChangelog line 2",
+    }));
+    els.presetReminder.addEventListener("click", () => addBanner({
+      enabled: true,
+      style: "warning",
+      badge: "REMINDER",
+      title: "Friendly reminder: Please make sure you're using the latest mod version so all drops are recorded.",
+      body: "",
+    }));
+
+    els.saveBannersBtn.addEventListener("click", saveBanners);
+    els.saveConfigBtn.addEventListener("click", saveConfig);
+
+    async function connect() {
+      const tok = els.tokenInput.value.trim();
+      if (!tok) {
+        setStatus(els.authStatus, "Paste your ADMIN_TOKEN first.", false);
+        return;
+      }
+      setStatus(els.authStatus, "Connecting...", true);
+      try {
+        const resp = await fetch(`${API_BASE}/admin/state`, {
+          headers: { Authorization: `Bearer ${tok}` },
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || `HTTP ${resp.status}`);
+        }
+        if (els.rememberToken.checked) localStorage.setItem(STORAGE_KEY, tok);
+        else localStorage.removeItem(STORAGE_KEY);
+
+        banners = data.banners || [];
+        els.latestVersion.value = data.config?.latestVersion || "";
+        els.minVersion.value = data.config?.minVersion || "";
+        els.fileUrl.value = data.config?.fileUrl || "";
+        els.homepage.value = data.config?.homepage || "";
+
+        els.editorSection.classList.remove("hidden");
+        renderBanners();
+        setStatus(els.authStatus, "Connected.", true);
+      } catch (err) {
+        els.editorSection.classList.add("hidden");
+        setStatus(els.authStatus, `Failed: ${err.message}`, false);
+      }
+    }
+
+    function addBanner(b) {
+      banners.push({ id: Math.random().toString(36).slice(2, 10), ...b });
+      renderBanners();
+    }
+
+    function renderBanners() {
+      if (banners.length === 0) {
+        els.bannersList.innerHTML = '<p class="muted">No banners yet. Click a preset or "+ Add Empty Banner" above.</p>';
+        return;
+      }
+      els.bannersList.innerHTML = banners.map((b, idx) => `
+        <div class="banner-item" data-idx="${idx}">
+          <div class="row" style="justify-content:space-between;">
+            <label style="display:flex;align-items:center;gap:6px;margin:0;">
+              <input type="checkbox" class="f-enabled" ${b.enabled !== false ? "checked" : ""} />
+              <span>Visible on website</span>
+            </label>
+            <button type="button" class="btn-danger f-delete">Delete</button>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label>Banner Style</label>
+              <select class="f-style">
+                <option value="announcement" ${b.style === "announcement" ? "selected" : ""}>Announcement (Pink / Centered)</option>
+                <option value="urgent" ${b.style === "urgent" ? "selected" : ""}>Urgent Update (Red + Bullets)</option>
+                <option value="warning" ${b.style === "warning" ? "selected" : ""}>Warning Reminder (Yellow)</option>
+                <option value="info" ${b.style === "info" ? "selected" : ""}>Info Notice (Blue)</option>
+              </select>
+            </div>
+            <div>
+              <label>Badge Label (optional)</label>
+              <input type="text" class="f-badge" value="${escAttr(b.badge || "")}" placeholder="e.g. URGENT or COMMUNITY ANNOUNCEMENT" />
+            </div>
+          </div>
+          <div>
+            <label>Title / Headline</label>
+            <input type="text" class="f-title" value="${escAttr(b.title || "")}" placeholder="Short headline..." />
+          </div>
+          <div>
+            <label>Message / Bullet Lines (optional — one bullet per line for Urgent style)</label>
+            <textarea class="f-body" placeholder="Optional details...">${escHtml(b.body || "")}</textarea>
+          </div>
+        </div>
+      `).join("");
+
+      els.bannersList.querySelectorAll(".banner-item").forEach((el) => {
+        const idx = Number(el.getAttribute("data-idx"));
+        el.querySelector(".f-enabled").addEventListener("change", (e) => { banners[idx].enabled = e.target.checked; });
+        el.querySelector(".f-style").addEventListener("change", (e) => { banners[idx].style = e.target.value; });
+        el.querySelector(".f-badge").addEventListener("input", (e) => { banners[idx].badge = e.target.value; });
+        el.querySelector(".f-title").addEventListener("input", (e) => { banners[idx].title = e.target.value; });
+        el.querySelector(".f-body").addEventListener("input", (e) => { banners[idx].body = e.target.value; });
+        el.querySelector(".f-delete").addEventListener("click", () => {
+          banners.splice(idx, 1);
+          renderBanners();
+        });
+      });
+    }
+
+    async function saveBanners() {
+      const tok = els.tokenInput.value.trim();
+      setStatus(els.bannerStatus, "Saving...", true);
+      try {
+        const resp = await fetch(`${API_BASE}/admin/banners`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok}` },
+          body: JSON.stringify({ banners }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        banners = data.banners || [];
+        renderBanners();
+        setStatus(els.bannerStatus, "Saved! Live on saodrop.pages.dev.", true);
+      } catch (err) {
+        setStatus(els.bannerStatus, `Error: ${err.message}`, false);
+      }
+    }
+
+    async function saveConfig() {
+      const tok = els.tokenInput.value.trim();
+      setStatus(els.configStatus, "Saving...", true);
+      try {
+        const resp = await fetch(`${API_BASE}/admin/config`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok}` },
+          body: JSON.stringify({
+            latestVersion: els.latestVersion.value.trim(),
+            minVersion: els.minVersion.value.trim(),
+            fileUrl: els.fileUrl.value.trim(),
+            homepage: els.homepage.value.trim(),
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        setStatus(els.configStatus, "Saved!", true);
+      } catch (err) {
+        setStatus(els.configStatus, `Error: ${err.message}`, false);
+      }
+    }
+
+    function setStatus(el, msg, ok) {
+      el.textContent = msg;
+      el.className = `status ${ok ? "ok" : "err"}`;
+    }
+
+    function escHtml(s) {
+      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function escAttr(s) {
+      return escHtml(s).replace(/"/g, "&quot;");
+    }
+  </script>
+</body>
+</html>

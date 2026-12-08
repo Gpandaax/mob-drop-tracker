@@ -377,7 +377,6 @@ public final class DropTrackerEngine {
     private boolean trackingEnabled = true;
     private boolean hudEnabled = true;
     private boolean initializedFromConfig = false;
-    private boolean loadedSavedState = false;
     private boolean wasInSurvivalMode = false;
 
     public void syncConfigDefaultsIfNeeded() {
@@ -385,10 +384,6 @@ public final class DropTrackerEngine {
             trackingEnabled = ClientConfig.DEFAULT_ENABLED.get();
             hudEnabled = ClientConfig.SHOW_HUD.get();
             initializedFromConfig = true;
-        }
-        if (!loadedSavedState) {
-            DropExporter.loadSavedState(stats);
-            loadedSavedState = true;
         }
     }
 
@@ -463,7 +458,7 @@ public final class DropTrackerEngine {
     }
 
     public void flushSummariesNow() {
-        DropExporter.writeSummaries(stats);
+        CommunitySync.flushAsync(stats);
         summaryDirty = false;
         lastSummaryFlushMs = System.currentTimeMillis();
     }
@@ -1144,9 +1139,7 @@ public final class DropTrackerEngine {
             if (matched != null) {
                 List<String> ambiguousCandidates = collectAmbiguousWorldCandidates(itemEntity.position(), matched, maxRadiusSq);
                 if (!ambiguousCandidates.isEmpty()) {
-                    DropExporter.appendAmbiguousDrop(matched.floorName, ambiguousCandidates,
-                            tracked.itemInfo, tracked.count, "WORLD_DROP");
-                    debugChat("Saved ambiguous world drop (" + String.join(", ", ambiguousCandidates) + "): "
+                    debugChat("Skipped ambiguous world drop (" + String.join(", ", ambiguousCandidates) + "): "
                             + tracked.signature.displayName() + " x" + tracked.count);
                     continue;
                 }
@@ -1610,9 +1603,7 @@ public final class DropTrackerEngine {
             List<String> ambiguousCandidates = collectAmbiguousInventoryCandidates(matched, pending.detectedAtMs, now);
             matched.markInventoryDropReceived(pending.detectedAtMs);
             if (!ambiguousCandidates.isEmpty()) {
-                DropExporter.appendAmbiguousDrop(matched.floorName, ambiguousCandidates,
-                        pending.itemInfo, pending.remainingCount, "INVENTORY");
-                debugChat("Saved ambiguous inventory drop (" + String.join(", ", ambiguousCandidates) + "): "
+                debugChat("Skipped ambiguous inventory drop (" + String.join(", ", ambiguousCandidates) + "): "
                         + pending.signature.displayName() + " x" + pending.remainingCount);
                 continue;
             }
@@ -1689,7 +1680,7 @@ public final class DropTrackerEngine {
         String playerName = getLocalPlayerName();
         DropStats.RawEvent event = stats.recordSeenIfNew(playerName, floorNumber, floorName, mobName, mobId, elite);
         if (event != null) {
-            DropExporter.appendSeenAndExport(event, pos.x, pos.y, pos.z, stats);
+            CommunitySync.schedulePush(stats);
             debugChat("Seen mob [" + floorName + (elite ? " | ELITE" : "") + "]: " + mobName);
         }
     }
@@ -1775,7 +1766,7 @@ public final class DropTrackerEngine {
         String playerName = getLocalPlayerName();
         DropStats.RawEvent event = stats.recordKill(playerName, mob.floorNumber, mob.floorName, mob.mobName, mob.mobId, mob.elite);
         activeKillWindows.add(new KillWindow(mob.floorNumber, mob.floorName, mob.mobName, mob.mobId, mob.elite, mob.lastPos, now));
-        DropExporter.appendKillAndExport(event, mob.lastPos.x, mob.lastPos.y, mob.lastPos.z, stats);
+        CommunitySync.schedulePush(stats);
         summaryDirty = false;
         debugChat("Kill recorded [" + mob.floorName + (mob.elite ? " | ELITE" : "") + "]: " + mob.mobName);
     }
@@ -1784,7 +1775,7 @@ public final class DropTrackerEngine {
                                  DropStats.ItemInfo info, int quantity, String source) {
         String playerName = getLocalPlayerName();
         DropStats.RawEvent event = stats.recordDrop(playerName, floorNumber, floorName, mobName, mobId, elite, info, quantity, source);
-        DropExporter.appendDropAndExport(event, stats);
+        CommunitySync.schedulePush(stats);
         summaryDirty = false;
         debugChat("Drop recorded [" + floorName + (elite ? " | ELITE" : "") + " | " + source + "]: " + mobName + " -> " + info.displayName() + " x" + quantity);
     }

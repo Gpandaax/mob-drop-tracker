@@ -1,0 +1,11 @@
+name = "mob-drop-tracker-api"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mob-drop-tracker-db"
+database_id = "02d2c262-f52d-4438-9cbc-96489cd6cb89"
+
+[ai]
+binding = "AI"

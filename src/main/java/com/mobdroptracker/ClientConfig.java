@@ -48,21 +48,9 @@ public final class ClientConfig {
             .comment("Maximum distance in blocks from a killed mob to match a ground item drop.")
             .defineInRange("worldDropRadius", 10.0, 1.0, 20.0);
 
-    public static final ModConfigSpec.ConfigValue<String> OUTPUT_SUBFOLDER = BUILDER
-            .comment("Subfolder inside the Minecraft game directory where Excel (.xlsx), CSV, and TXT logs are saved.")
-            .define("outputSubfolder", "mob_drop_logs");
-
-    public static final ModConfigSpec.BooleanValue EXPORT_EXCEL_XLSX = BUILDER
-            .comment("Whether to automatically update the Microsoft Excel (.xlsx) workbook in real time on every kill and drop.")
-            .define("exportExcelXlsx", true);
-
-    public static final ModConfigSpec.ConfigValue<String> GOOGLE_SHEET_SECRET = BUILDER
-            .comment("Optional shared secret token sent to Google Apps Script (must match MDT_SECRET in Script Properties). Set via /mdt gsheet secret <token>.")
-            .define("googleSheetSecret", "");
-
-    public static final ModConfigSpec.IntValue GOOGLE_SHEET_MIN_INTERVAL_MS = BUILDER
-            .comment("Minimum milliseconds between Google Sheets live pushes (batches rapid kills cleanly).")
-            .defineInRange("googleSheetMinIntervalMs", 4000, 500, 60000);
+    public static final ModConfigSpec.IntValue SYNC_MIN_INTERVAL_MS = BUILDER
+            .comment("Minimum milliseconds between community database sync pushes (batches rapid kills cleanly).")
+            .defineInRange("syncMinIntervalMs", 4000, 500, 60000);
 
     public static final ModConfigSpec.BooleanValue DEBUG_LOGGING = BUILDER
             .comment("Print detailed kill and drop detection messages to client chat for troubleshooting.")
