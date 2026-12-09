@@ -108,6 +108,7 @@ public final class DropStats {
     private int totalKills;
     private int totalDropItems;
     private String lastMobName = "";
+    private String lastDropMobName = "";
     private String lastDropText = "";
 
     public synchronized RawEvent recordKill(String playerName, int floorNumber, String floorName,
@@ -190,6 +191,7 @@ public final class DropStats {
         MobEntry entry = getOrCreateMob(floorNumber, floorName, mobName, mobId);
         entry.addDrop(info, quantity);
         totalDropItems += quantity;
+        lastDropMobName = mobName;
         lastDropText = info.displayName() + " x" + quantity;
         lastUpdatedAt = ts;
 
@@ -348,6 +350,7 @@ public final class DropStats {
         totalKills = 0;
         totalDropItems = 0;
         lastMobName = "";
+        lastDropMobName = "";
         lastDropText = "";
         sessionStartedAt = LocalDateTime.now().format(TS_FORMAT);
         lastUpdatedAt = sessionStartedAt;
@@ -403,6 +406,10 @@ public final class DropStats {
 
     public synchronized String getLastMobName() {
         return lastMobName;
+    }
+
+    public synchronized String getLastDropMobName() {
+        return lastDropMobName.isBlank() ? lastMobName : lastDropMobName;
     }
 
     public synchronized String getLastDropText() {

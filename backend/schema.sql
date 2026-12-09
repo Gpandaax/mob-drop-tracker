@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS events (
   mob_name TEXT NOT NULL,
   mob_id TEXT NOT NULL DEFAULT '',
   elite INTEGER NOT NULL DEFAULT 0 CHECK (elite IN (0, 1)),
+  boss INTEGER NOT NULL DEFAULT 0 CHECK (boss IN (0, 1)),
   item_name TEXT NOT NULL DEFAULT '',
   item_id TEXT NOT NULL DEFAULT '',
   quantity INTEGER NOT NULL DEFAULT 0,
@@ -33,6 +34,7 @@ CREATE TABLE IF NOT EXISTS mob_stats (
   floor_number INTEGER NOT NULL DEFAULT 9999,
   mob_id TEXT NOT NULL DEFAULT '',
   elite INTEGER NOT NULL DEFAULT 0,
+  boss INTEGER NOT NULL DEFAULT 0,
   kills INTEGER NOT NULL DEFAULT 0,
   seen_count INTEGER NOT NULL DEFAULT 0,
   last_seen_at TEXT NOT NULL DEFAULT '',
@@ -61,6 +63,11 @@ CREATE TABLE IF NOT EXISTS drop_stats (
 CREATE TABLE IF NOT EXISTS app_config (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS active_viewers (
+  viewer_id TEXT PRIMARY KEY,
+  last_seen_epoch INTEGER NOT NULL
 );
 
 INSERT OR IGNORE INTO app_config (key, value) VALUES

@@ -53,7 +53,7 @@ public final class CommunitySync {
     }
 
     public static void schedulePush(DropStats stats) {
-        if (UpdateChecker.isBlockedByMinVersion() || !stats.hasUnsentEvents()) {
+        if (!BuildIntegrity.isValid() || UpdateChecker.isBlockedByMinVersion() || !stats.hasUnsentEvents()) {
             return;
         }
         if (SCHEDULED.compareAndSet(false, true)) {
@@ -66,7 +66,7 @@ public final class CommunitySync {
     }
 
     public static void flushAsync(DropStats stats) {
-        if (UpdateChecker.isBlockedByMinVersion() || !stats.hasUnsentEvents()) {
+        if (!BuildIntegrity.isValid() || UpdateChecker.isBlockedByMinVersion() || !stats.hasUnsentEvents()) {
             return;
         }
         SCHEDULER.execute(() -> {
@@ -97,6 +97,9 @@ public final class CommunitySync {
     }
 
     public static String pushNowSync(DropStats stats) {
+        if (!BuildIntegrity.isValid()) {
+            return "Unofficial or tampered build detected. Please download Mob Drop Tracker from CurseForge.";
+        }
         if (UpdateChecker.isBlockedByMinVersion()) {
             return "Update required (v" + UpdateChecker.getMinVersion() + "+) on CurseForge before syncing.";
         }
@@ -176,6 +179,8 @@ public final class CommunitySync {
                 .uri(URI.create(INGEST_URL))
                 .timeout(Duration.ofSeconds(35))
                 .header("Content-Type", "application/json; charset=UTF-8")
+                .header("User-Agent", "MobDropTracker/" + (modVersion.isEmpty() ? "unknown" : modVersion))
+                .header("X-MDT-Build", modVersion.isEmpty() ? "unknown" : modVersion)
                 .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
                 .build();
         HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));

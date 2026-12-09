@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="color-scheme" content="light" />
+  <meta name="color-scheme" content="light" id="colorSchemeMeta" />
   <title>Sword Art Offline — Mob Drop Table</title>
   <meta name="description" content="Community mob drop table, drop rates, item types, rarities, and gear stats for Sword Art Offline." />
-  <link rel="stylesheet" href="styles.css?v=5" />
+  <link rel="stylesheet" href="styles.css?v=17" />
 </head>
 <body>
   <div class="page">
@@ -78,8 +78,10 @@
       </div>
       <div class="section-bar-right">
         <span id="filteredCounts" class="section-counts">—</span>
+        <button id="openAddDropBtn" type="button" class="btn-add-drop">+ Add Drop</button>
         <button id="toggleAllBtn" type="button" class="link-action">Collapse All</button>
         <button id="refreshBtn" type="button" class="link-action">Refresh</button>
+        <button id="themeToggleBtn" type="button" class="btn-admin">Dark Mode</button>
         <a href="/admin" class="btn-admin">Admin</a>
       </div>
     </section>
@@ -94,6 +96,76 @@
     </footer>
   </div>
 
-  <script src="app.js?v=5"></script>
+  <div id="addDropModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="addDropTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="addDropTitle">Submit a Mob Drop</h2>
+        <button id="closeAddDropBtn" type="button" class="modal-close" aria-label="Close">&times;</button>
+      </div>
+      <form id="addDropForm" class="modal-form">
+        <div class="modal-grid">
+          <div>
+            <label for="subFloor">Floor / Area</label>
+            <select id="subFloor" required></select>
+          </div>
+          <div>
+            <label for="subRarity">Rarity</label>
+            <select id="subRarity" required>
+              <option value="COMMON">Common</option>
+              <option value="UNCOMMON">Uncommon</option>
+              <option value="RARE">Rare</option>
+              <option value="EPIC">Epic</option>
+              <option value="LEGENDARY">Legendary</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-grid">
+          <div>
+            <label for="subMob">Mob Name</label>
+            <input id="subMob" type="text" list="mobSuggestions" placeholder="e.g. Dire Wolf" maxlength="120" required />
+            <datalist id="mobSuggestions"></datalist>
+          </div>
+          <div>
+            <label for="subItem">Item Dropped</label>
+            <input id="subItem" type="text" list="itemSuggestions" placeholder="e.g. Dire Wolf Fang" maxlength="120" required />
+            <datalist id="itemSuggestions"></datalist>
+          </div>
+        </div>
+        <div class="modal-grid">
+          <div>
+            <label for="subQty">Quantity Dropped</label>
+            <input id="subQty" type="number" min="1" max="1000" value="1" required />
+          </div>
+          <div>
+            <label for="subKills">Kills to Add (for drop rate %)</label>
+            <input id="subKills" type="number" min="0" max="25" value="1" required />
+          </div>
+        </div>
+        <div class="row" style="gap:16px;">
+          <label class="modal-check">
+            <input id="subElite" type="checkbox" />
+            <span>This was an Elite mob</span>
+          </label>
+          <label id="subBossWrap" class="modal-check hidden">
+            <input id="subBoss" type="checkbox" />
+            <span>This was a Floor Boss</span>
+          </label>
+        </div>
+        <div>
+          <label for="subStats">Item Stats / Description (optional)</label>
+          <textarea id="subStats" placeholder="e.g. Requires LV 15&#10;+4 Max Health" maxlength="2000"></textarea>
+        </div>
+        <div class="modal-foot">
+          <span id="subStatus" class="modal-status"></span>
+          <div class="modal-actions">
+            <button type="button" id="cancelAddDropBtn" class="btn-admin">Cancel</button>
+            <button type="submit" id="submitAddDropBtn" class="btn-add-drop">Submit Drop</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="app.js?v=17"></script>
 </body>
 </html>

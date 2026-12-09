@@ -2,6 +2,11 @@ const MAX_BODY_BYTES = 512 * 1024;
 const MAX_CLIENT_BATCH = 100;
 const MAX_ADMIN_IMPORT_BATCH = 500;
 const CACHE_TTL_SECONDS = 60;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const INGEST_RATE_LIMIT_PER_MIN = 30;
+const PING_RATE_LIMIT_PER_MIN = 60;
+const EVENT_ID_PATTERN = /^[a-zA-Z0-9_-]{8,64}$/;
+const ipRateBuckets = new Map();
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -28,7 +33,22 @@ export default {
       if (request.method === "GET" && path === "/api/health") {
         return jsonResponse({ ok: true, service: "mob-drop-tracker-api" }, 200);
       }
+      if (request.method === "POST" && path === "/api/ping") {
+        if (isRateLimited(request, "ping", PING_RATE_LIMIT_PER_MIN)) {
+          return jsonResponse({ error: "Too many requests" }, 429);
+        }
+        return handleViewerPing(request, env);
+      }
+      if (request.method === "POST" && path === "/api/submit-drop") {
+        if (isRateLimited(request, "submit", 20)) {
+          return jsonResponse({ error: "Rate limit exceeded — please wait a moment." }, 429);
+        }
+        return handleWebSubmitDrop(request, env, ctx);
+      }
       if (request.method === "POST" && (path === "/" || path === "/ingest")) {
+        if (isRateLimited(request, "ingest", INGEST_RATE_LIMIT_PER_MIN)) {
+          return jsonResponse({ error: "Rate limit exceeded" }, 429);
+        }
         return handleIngest(request, env, ctx, false);
       }
       if (request.method === "GET" && path === "/admin/state") {
@@ -60,6 +80,18 @@ export default {
           return jsonResponse({ error: "Unauthorized" }, 401);
         }
         return handleAdminConfig(request, env, ctx);
+      }
+      if (request.method === "POST" && path === "/admin/delete-drop") {
+        if (!(await isAuthorizedAdmin(request, env))) {
+          return jsonResponse({ error: "Unauthorized" }, 401);
+        }
+        return handleAdminDeleteDrop(request, env, ctx);
+      }
+      if (request.method === "POST" && path === "/admin/delete-mob") {
+        if (!(await isAuthorizedAdmin(request, env))) {
+          return jsonResponse({ error: "Unauthorized" }, 401);
+        }
+        return handleAdminDeleteMob(request, env, ctx);
       }
 
       return jsonResponse({ error: "Not found" }, 404);
@@ -108,7 +140,7 @@ async function handleGetDrops(request, env) {
 
   const [mobsRes, dropsRes, cfg] = await Promise.all([
     env.DB.prepare(
-      `SELECT floor_name, mob_name, floor_number, mob_id, elite, kills, seen_count, last_seen_at
+      `SELECT floor_name, mob_name, floor_number, mob_id, elite, boss, kills, seen_count, last_seen_at
        FROM mob_stats
        ORDER BY floor_number ASC, floor_name ASC, mob_name ASC`
     ).all(),
@@ -138,6 +170,7 @@ async function handleGetDrops(request, env) {
       mobName: row.mob_name,
       mobId: row.mob_id || "",
       elite: row.elite === 1,
+      boss: row.boss === 1 || isKnownBossName(row.mob_name),
       kills: Number(row.kills) || 0,
       seenCount: Number(row.seen_count) || 0,
       lastSeenAt: row.last_seen_at || "",
@@ -155,6 +188,7 @@ async function handleGetDrops(request, env) {
         mobName: row.mob_name,
         mobId: row.mob_id || "",
         elite: row.elite === 1,
+        boss: isKnownBossName(row.mob_name),
         kills: 0,
         seenCount: 0,
         lastSeenAt: "",
@@ -246,10 +280,10 @@ async function handleIngest(request, env, ctx, isAdminImport) {
   const insertStmt = env.DB.prepare(
     `INSERT INTO events (
        event_id, timestamp, event_type, floor_number, floor_name,
-       mob_name, mob_id, elite, item_name, item_id,
+       mob_name, mob_id, elite, boss, item_name, item_id,
        quantity, source, rarity, stack_or_durability, stats_text,
        stats_hash, mod_version
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(event_id) DO NOTHING`
   );
 
@@ -263,6 +297,7 @@ async function handleIngest(request, env, ctx, isAdminImport) {
       ev.mobName,
       ev.mobId,
       ev.elite,
+      ev.boss,
       ev.itemName,
       ev.itemId,
       ev.quantity,
@@ -313,6 +348,7 @@ async function applyRollups(db, newEvents) {
         mobName: ev.mobName,
         mobId: ev.mobId,
         elite: ev.elite,
+        boss: ev.boss,
         kills: 0,
         seenCount: 0,
         lastSeenAt: ev.timestamp,
@@ -322,6 +358,7 @@ async function applyRollups(db, newEvents) {
     if (ev.floorNumber < m.floorNumber) m.floorNumber = ev.floorNumber;
     if (!m.mobId && ev.mobId) m.mobId = ev.mobId;
     if (ev.elite) m.elite = 1;
+    if (ev.boss) m.boss = 1;
     if (ev.timestamp > m.lastSeenAt) m.lastSeenAt = ev.timestamp;
 
     if (ev.eventType === "KILL") {
@@ -364,12 +401,13 @@ async function applyRollups(db, newEvents) {
 
   const mobStmt = db.prepare(
     `INSERT INTO mob_stats (
-       floor_name, mob_name, floor_number, mob_id, elite, kills, seen_count, last_seen_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       floor_name, mob_name, floor_number, mob_id, elite, boss, kills, seen_count, last_seen_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(floor_name, mob_name) DO UPDATE SET
        floor_number = MIN(mob_stats.floor_number, excluded.floor_number),
        mob_id = COALESCE(NULLIF(mob_stats.mob_id, ''), excluded.mob_id),
        elite = MAX(mob_stats.elite, excluded.elite),
+       boss = MAX(mob_stats.boss, excluded.boss),
        kills = mob_stats.kills + excluded.kills,
        seen_count = mob_stats.seen_count + excluded.seen_count,
        last_seen_at = CASE
@@ -407,6 +445,7 @@ async function applyRollups(db, newEvents) {
         m.floorNumber,
         m.mobId,
         m.elite,
+        m.boss || 0,
         m.kills,
         m.seenCount,
         m.lastSeenAt
@@ -448,7 +487,7 @@ async function handleAdminRebuild(request, env, ctx) {
 
   const rowsRes = await env.DB.prepare(
     `SELECT event_id, timestamp, event_type, floor_number, floor_name,
-            mob_name, mob_id, elite, item_name, item_id, quantity,
+            mob_name, mob_id, elite, boss, item_name, item_id, quantity,
             source, rarity, stack_or_durability, stats_text, mod_version
      FROM events`
   ).all();
@@ -460,6 +499,7 @@ async function handleAdminRebuild(request, env, ctx) {
     const floorNumber = resolveFloorNumber(r.floor_name, r.floor_number);
     const mobName = normalizeMobName(r.mob_name);
     const elite = /^(elite|sun-gilded)\s+/i.test(mobName) ? 1 : 0;
+    const boss = r.boss === 1 || isKnownBossName(mobName) ? 1 : 0;
 
     normalized.push({
       eventId: r.event_id,
@@ -470,6 +510,7 @@ async function handleAdminRebuild(request, env, ctx) {
       mobName,
       mobId: r.mob_id || "",
       elite,
+      boss,
       itemName: r.item_name || "",
       itemId: r.item_id || "",
       quantity: Number(r.quantity) || 0,
@@ -488,7 +529,18 @@ async function handleAdminRebuild(request, env, ctx) {
 }
 
 async function handleAdminState(env) {
-  const cfg = await loadAppConfig(env.DB);
+  const cutoff = Math.floor(Date.now() / 1000) - 90;
+  const [cfg, countRes, recentRes, viewersRes] = await Promise.all([
+    loadAppConfig(env.DB),
+    env.DB.prepare(`SELECT COUNT(*) as total_events, MAX(created_at) as latest_ingest_utc FROM events`).first(),
+    env.DB.prepare(
+      `SELECT event_type, floor_name, mob_name, item_name, quantity, mod_version, created_at
+       FROM events
+       ORDER BY created_at DESC
+       LIMIT 15`
+    ).all(),
+    env.DB.prepare(`SELECT COUNT(*) as active_viewers FROM active_viewers WHERE last_seen_epoch >= ?`).bind(cutoff).first(),
+  ]);
   return jsonResponse({
     ok: true,
     banners: parseBannersJson(cfg.bannersJson),
@@ -500,6 +552,205 @@ async function handleAdminState(env) {
       mcVersion: cfg.mcVersion || "26.2",
       changelog: cfg.changelog || "",
     },
+    activity: {
+      activeViewers: Number(viewersRes?.active_viewers) || 0,
+      totalEvents: Number(countRes?.total_events) || 0,
+      latestIngestUtc: countRes?.latest_ingest_utc || "",
+      recentEvents: recentRes?.results || [],
+    },
+  });
+}
+
+async function handleWebSubmitDrop(request, env, ctx) {
+  const body = await readJsonBody(request, 16 * 1024);
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return jsonResponse({ error: "Expected JSON object body" }, 400);
+  }
+
+  const floorName = cleanText(body.floorName, 80);
+  if (!floorName) {
+    return jsonResponse({ error: "Floor / area is required" }, 400);
+  }
+  let rawMobName = cleanText(body.mobName, 120);
+  if (!rawMobName) {
+    return jsonResponse({ error: "Mob name is required" }, 400);
+  }
+  const itemName = cleanText(body.itemName, 120);
+  if (!itemName) {
+    return jsonResponse({ error: "Item name is required" }, 400);
+  }
+
+  const allowedRarities = new Set(["COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY"]);
+  const rarity = cleanText(body.rarity || "COMMON", 20).toUpperCase();
+  if (!allowedRarities.has(rarity)) {
+    return jsonResponse({ error: "Invalid rarity" }, 400);
+  }
+
+  const quantity = Number.parseInt(body.quantity, 10);
+  if (!Number.isFinite(quantity) || quantity < 1 || quantity > 1000) {
+    return jsonResponse({ error: "Quantity must be between 1 and 1000" }, 400);
+  }
+
+  let killsToAdd = Number.parseInt(body.killsToAdd ?? 1, 10);
+  if (!Number.isFinite(killsToAdd)) killsToAdd = 1;
+  killsToAdd = Math.max(0, Math.min(25, killsToAdd));
+
+  const isElite = body.elite === true || body.elite === "true";
+  const isBoss = body.boss === true || body.boss === "true" || isKnownBossName(rawMobName);
+  if (isElite && !isBoss && !/^(elite|sun-gilded)\s+/i.test(rawMobName)) {
+    rawMobName = `Elite ${rawMobName}`;
+  }
+
+  const nowTs = formatUtcTimestamp(new Date());
+  const eventsToSave = [];
+
+  for (let i = 0; i < killsToAdd; i++) {
+    const item = await normalizeEvent(
+      {
+        eventId: `web-${crypto.randomUUID()}`,
+        timestamp: nowTs,
+        eventType: "KILL",
+        floorName,
+        mobName: rawMobName,
+        elite: isElite,
+        boss: isBoss,
+        source: "WEB_SUBMIT",
+      },
+      "web",
+      env,
+      null
+    );
+    if (item.ok) eventsToSave.push(item.event);
+  }
+
+  const dropItem = await normalizeEvent(
+    {
+      eventId: `web-${crypto.randomUUID()}`,
+      timestamp: nowTs,
+      eventType: "DROP",
+      floorName,
+      mobName: rawMobName,
+      elite: isElite,
+      boss: isBoss,
+      itemName,
+      quantity,
+      rarity,
+      statsText: cleanMultilineText(body.statsText, 2000),
+      source: "WEB_SUBMIT",
+    },
+    "web",
+    env,
+    null
+  );
+
+  if (!dropItem.ok) {
+    return jsonResponse({ error: dropItem.error }, 400);
+  }
+  eventsToSave.push(dropItem.event);
+
+  const insertStmt = env.DB.prepare(
+    `INSERT INTO events (
+       event_id, timestamp, event_type, floor_number, floor_name,
+       mob_name, mob_id, elite, boss, item_name, item_id,
+       quantity, source, rarity, stack_or_durability, stats_text,
+       stats_hash, mod_version
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(event_id) DO NOTHING`
+  );
+
+  const batch = eventsToSave.map((ev) =>
+    insertStmt.bind(
+      ev.eventId,
+      ev.timestamp,
+      ev.eventType,
+      ev.floorNumber,
+      ev.floorName,
+      ev.mobName,
+      ev.mobId,
+      ev.elite,
+      ev.boss,
+      ev.itemName,
+      ev.itemId,
+      ev.quantity,
+      ev.source,
+      ev.rarity,
+      ev.stackOrDurability,
+      ev.statsText,
+      ev.statsHash,
+      ev.modVersion
+    )
+  );
+
+  await env.DB.batch(batch);
+  await applyRollups(env.DB, eventsToSave);
+  ctx.waitUntil(purgeCachePaths(request.url, ["/api/drops"]));
+
+  return jsonResponse({
+    ok: true,
+    floorName: dropItem.event.floorName,
+    mobName: dropItem.event.mobName,
+    itemName: dropItem.event.itemName,
+  });
+}
+
+async function handleViewerPing(request, env) {
+  const body = await readJsonBody(request, 1024);
+  const viewerId = cleanText(body?.viewerId, 48);
+  if (!viewerId) {
+    return jsonResponse({ ok: false }, 400);
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const cutoff = nowSec - 90;
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO active_viewers (viewer_id, last_seen_epoch) VALUES (?, ?)
+       ON CONFLICT(viewer_id) DO UPDATE SET last_seen_epoch = excluded.last_seen_epoch`
+    ).bind(viewerId, nowSec),
+    env.DB.prepare(`DELETE FROM active_viewers WHERE last_seen_epoch < ?`).bind(cutoff),
+  ]);
+  return jsonResponse({ ok: true }, 200);
+}
+
+async function handleAdminDeleteDrop(request, env, ctx) {
+  const body = await readJsonBody(request, 8 * 1024);
+  const floorName = cleanText(body?.floorName, 80);
+  const mobName = cleanText(body?.mobName, 120);
+  const itemName = cleanText(body?.itemName, 120);
+  if (!floorName || !mobName || !itemName) {
+    return jsonResponse({ error: "floorName, mobName, and itemName are required" }, 400);
+  }
+  const res = await env.DB.batch([
+    env.DB.prepare(
+      `DELETE FROM events WHERE event_type = 'DROP' AND floor_name = ? AND mob_name = ? AND LOWER(item_name) = LOWER(?)`
+    ).bind(floorName, mobName, itemName),
+    env.DB.prepare(
+      `DELETE FROM drop_stats WHERE floor_name = ? AND mob_name = ? AND LOWER(item_name) = LOWER(?)`
+    ).bind(floorName, mobName, itemName),
+  ]);
+  ctx.waitUntil(purgeCachePaths(request.url, ["/api/drops"]));
+  return jsonResponse({
+    ok: true,
+    deletedEvents: res[0]?.meta?.changes || 0,
+    deletedRollups: res[1]?.meta?.changes || 0,
+  });
+}
+
+async function handleAdminDeleteMob(request, env, ctx) {
+  const body = await readJsonBody(request, 8 * 1024);
+  const floorName = cleanText(body?.floorName, 80);
+  const mobName = cleanText(body?.mobName, 120);
+  if (!floorName || !mobName) {
+    return jsonResponse({ error: "floorName and mobName are required" }, 400);
+  }
+  const res = await env.DB.batch([
+    env.DB.prepare(`DELETE FROM events WHERE floor_name = ? AND mob_name = ?`).bind(floorName, mobName),
+    env.DB.prepare(`DELETE FROM drop_stats WHERE floor_name = ? AND mob_name = ?`).bind(floorName, mobName),
+    env.DB.prepare(`DELETE FROM mob_stats WHERE floor_name = ? AND mob_name = ?`).bind(floorName, mobName),
+  ]);
+  ctx.waitUntil(purgeCachePaths(request.url, ["/api/drops"]));
+  return jsonResponse({
+    ok: true,
+    deletedEvents: res[0]?.meta?.changes || 0,
   });
 }
 
@@ -512,10 +763,12 @@ async function handleAdminBanners(request, env, ctx) {
     return jsonResponse({ error: "Maximum 10 banners allowed" }, 400);
   }
   const allowedStyles = new Set(["urgent", "warning", "announcement", "info"]);
+  const allowedEffects = new Set(["none", "sparkle", "flash", "glow", "rainbow"]);
   const cleaned = body.banners.map((b) => ({
     id: cleanText(b?.id, 40) || crypto.randomUUID().slice(0, 8),
     enabled: b?.enabled !== false,
     style: allowedStyles.has(b?.style) ? b.style : "info",
+    effect: allowedEffects.has(b?.effect) ? b.effect : "none",
     badge: cleanText(b?.badge, 48),
     title: cleanText(b?.title, 240),
     body: cleanMultilineText(b?.body, 1500),
@@ -570,8 +823,8 @@ async function normalizeEvent(raw, modVersion, env = null, translationCache = nu
     return { ok: false, error: "Event must be an object" };
   }
   const eventId = cleanText(raw.eventId, 64);
-  if (!eventId) {
-    return { ok: false, error: "Missing eventId" };
+  if (!eventId || !EVENT_ID_PATTERN.test(eventId)) {
+    return { ok: false, error: "Invalid or missing eventId" };
   }
   const eventType = cleanText(raw.eventType, 16).toUpperCase();
   if (!["KILL", "DROP", "SEEN"].includes(eventType)) {
@@ -596,6 +849,10 @@ async function normalizeEvent(raw, modVersion, env = null, translationCache = nu
     /^(elite|sun-gilded)\s+/i.test(mobName)
       ? 1
       : 0;
+  const boss =
+    raw.boss === true || raw.boss === 1 || raw.boss === "true" || isKnownBossName(mobName)
+      ? 1
+      : 0;
   const timestamp = cleanText(raw.timestamp, 32) || formatUtcTimestamp(new Date());
 
   let itemName = cleanText(raw.itemName, 120);
@@ -607,8 +864,8 @@ async function normalizeEvent(raw, modVersion, env = null, translationCache = nu
     if (!itemName) {
       return { ok: false, error: "DROP event requires itemName" };
     }
-    if (quantity <= 0 || quantity > 10000) {
-      return { ok: false, error: "DROP quantity must be between 1 and 10000" };
+    if (quantity <= 0 || quantity > 1000) {
+      return { ok: false, error: "DROP quantity must be between 1 and 1000" };
     }
     if (env?.AI && looksNonEnglish(itemName)) {
       itemName = cleanText(await translateToEnglish(env.AI, itemName, translationCache), 120) || itemName;
@@ -643,6 +900,7 @@ async function normalizeEvent(raw, modVersion, env = null, translationCache = nu
       mobName,
       mobId,
       elite,
+      boss,
       itemName,
       itemId,
       quantity,
@@ -703,6 +961,12 @@ function normalizeMobName(name) {
     return "Sun-gilded " + stripVariantPrefix(cleaned.replace(/^Sun-gilded\s+/i, "").trim());
   }
   return stripVariantPrefix(cleaned);
+}
+
+function isKnownBossName(name) {
+  return /\b(?:Illfang\s+the\s+Kobold\s+Lord|Asterios|The\s+Gleam\s+Eyes|Fatal\s+Scythe|Skull\s+Reaper)\b/i.test(
+    String(name || "")
+  );
 }
 
 function resolveFloorNumber(floorName, rawFloorNumber) {
@@ -887,6 +1151,30 @@ function parseNumericParts(version) {
     .filter(Boolean)
     .map((t) => Number.parseInt(t, 10))
     .filter(Number.isFinite);
+}
+
+function isRateLimited(request, scope, maxPerWindow) {
+  const ip =
+    request.headers.get("CF-Connecting-IP") ||
+    request.headers.get("X-Forwarded-For") ||
+    "unknown";
+  const key = `${scope}:${ip}`;
+  const now = Date.now();
+  if (ipRateBuckets.size > 2000) {
+    for (const [k, b] of ipRateBuckets) {
+      if (now - b.windowStart > RATE_LIMIT_WINDOW_MS) {
+        ipRateBuckets.delete(k);
+      }
+    }
+  }
+  let bucket = ipRateBuckets.get(key);
+  if (!bucket || now - bucket.windowStart >= RATE_LIMIT_WINDOW_MS) {
+    bucket = { windowStart: now, count: 1 };
+    ipRateBuckets.set(key, bucket);
+    return false;
+  }
+  bucket.count += 1;
+  return bucket.count > maxPerWindow;
 }
 
 function jsonResponse(data, status = 200, extraHeaders = {}) {

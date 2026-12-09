@@ -65,6 +65,7 @@ public class MobDropTrackerMod {
     private final DropTrackerEngine engine = new DropTrackerEngine();
 
     public MobDropTrackerMod(IEventBus modEventBus, ModContainer container) {
+        BuildIntegrity.verify(container);
         container.registerConfig(ModConfig.Type.CLIENT, ClientConfig.SPEC);
         container.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
 
@@ -119,20 +120,23 @@ public class MobDropTrackerMod {
         if (mc.player == null || mc.gui.hud.isHidden() || !engine.isHudEnabled()) {
             return;
         }
+        boolean tampered = !BuildIntegrity.isValid();
         boolean blocked = UpdateChecker.isBlockedByMinVersion();
-        if (!blocked && !engine.isTrackingEnabled()) {
+        if (!tampered && !blocked && !engine.isTrackingEnabled()) {
             return;
         }
         DropStats stats = engine.getStats();
         String floor = engine.getCurrentFloorName();
         String floorPrefix = floor.isBlank() ? "" : (floor + " | ");
-        String statusLine = blocked
+        String statusLine = tampered
+                ? "[Drop Tracker: UNOFFICIAL/TAMPERED BUILD]"
+                : (blocked
                 ? "[Drop Tracker: UPDATE REQUIRED -> CurseForge]"
                 : ("[Drop Tracker: ON] "
                         + floorPrefix
                         + "Kills: " + stats.getTotalKills()
-                        + " | Drops: " + stats.getTotalDropItems());
-        int color = blocked ? 0xFFFF5555 : 0xFF55FF55;
+                        + " | Drops: " + stats.getTotalDropItems()));
+        int color = (tampered || blocked) ? 0xFFFF5555 : 0xFF55FF55;
 
         int screenWidth = graphics.guiWidth();
         int statusWidth = mc.font.width(statusLine);
@@ -141,7 +145,7 @@ public class MobDropTrackerMod {
 
         String lastDrop = blocked ? "" : stats.getLastDropText();
         boolean showLast = !lastDrop.isBlank();
-        String lastLine = showLast ? ("Last: " + stats.getLastMobName() + " -> " + lastDrop) : "";
+        String lastLine = showLast ? ("Last: " + stats.getLastDropMobName() + " -> " + lastDrop) : "";
         int lastWidth = showLast ? mc.font.width(lastLine) : 0;
 
         int boxWidth = Math.max(statusWidth, lastWidth);

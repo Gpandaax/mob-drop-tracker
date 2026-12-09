@@ -111,6 +111,30 @@
           <button type="button" id="saveConfigBtn" class="btn-primary">Save Version Settings</button>
         </div>
       </div>
+
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+          <h2 style="margin:0;">4. Live Ingest Activity</h2>
+          <button type="button" id="refreshActivityBtn">Refresh Activity</button>
+        </div>
+        <p id="activitySummary" class="muted" style="margin-bottom:8px;">Loading...</p>
+        <div id="activityFeed" style="max-height:220px;overflow:auto;border:1px solid #e2e8f0;border-radius:5px;padding:6px 10px;font-size:12px;background:#f8fafc;"></div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+          <h2 style="margin:0;">5. Moderate Mobs &amp; Drops</h2>
+          <button type="button" id="loadDropsBtn">Load Drop List</button>
+        </div>
+        <div class="row" style="margin-bottom:10px;">
+          <select id="modFloorFilter" style="width:auto;min-width:165px;">
+            <option value="">All Floors</option>
+          </select>
+          <input id="modSearchInput" type="text" placeholder="Filter by mob or item name..." style="flex:1 1 240px;" />
+          <span id="modStatus" class="status"></span>
+        </div>
+        <div id="moderationList" style="max-height:520px;overflow-y:auto;"></div>
+      </div>
     </div>
   </div>
 
@@ -137,9 +161,18 @@
       homepage: document.getElementById("homepage"),
       configStatus: document.getElementById("configStatus"),
       saveConfigBtn: document.getElementById("saveConfigBtn"),
+      refreshActivityBtn: document.getElementById("refreshActivityBtn"),
+      activitySummary: document.getElementById("activitySummary"),
+      activityFeed: document.getElementById("activityFeed"),
+      loadDropsBtn: document.getElementById("loadDropsBtn"),
+      modFloorFilter: document.getElementById("modFloorFilter"),
+      modSearchInput: document.getElementById("modSearchInput"),
+      modStatus: document.getElementById("modStatus"),
+      moderationList: document.getElementById("moderationList"),
     };
 
     let banners = [];
+    let cachedMobs = [];
 
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved) {
@@ -148,10 +181,11 @@
     }
 
     els.connectBtn.addEventListener("click", connect);
-    els.addBlankBtn.addEventListener("click", () => addBanner({ enabled: true, style: "info", badge: "NOTICE", title: "", body: "" }));
+    els.addBlankBtn.addEventListener("click", () => addBanner({ enabled: true, style: "info", effect: "none", badge: "NOTICE", title: "", body: "" }));
     els.presetDied.addEventListener("click", () => addBanner({
       enabled: true,
       style: "announcement",
+      effect: "sparkle",
       badge: "COMMUNITY ANNOUNCEMENT",
       title: "",
       body: "Hey everyone, I've died! I'd really appreciate it if you could download the mod and collect drop info in my place while I'm out—I'll be back with the global revive!",
@@ -159,6 +193,7 @@
     els.presetUpdate.addEventListener("click", () => addBanner({
       enabled: true,
       style: "urgent",
+      effect: "flash",
       badge: "URGENT",
       title: "The mod has been updated to a new version. Please update when you get the chance.",
       body: "Changelog line 1\nChangelog line 2",
@@ -166,6 +201,7 @@
     els.presetReminder.addEventListener("click", () => addBanner({
       enabled: true,
       style: "warning",
+      effect: "none",
       badge: "REMINDER",
       title: "Friendly reminder: Please make sure you're using the latest mod version so all drops are recorded.",
       body: "",
@@ -173,6 +209,21 @@
 
     els.saveBannersBtn.addEventListener("click", saveBanners);
     els.saveConfigBtn.addEventListener("click", saveConfig);
+    els.refreshActivityBtn.addEventListener("click", connect);
+    els.loadDropsBtn.addEventListener("click", loadModerationDrops);
+    els.modFloorFilter.addEventListener("change", renderModerationList);
+    els.modSearchInput.addEventListener("input", renderModerationList);
+    els.moderationList.addEventListener("click", (e) => {
+      const dropBtn = e.target.closest("[data-action='delete-drop']");
+      if (dropBtn) {
+        deleteDrop(dropBtn.dataset.floor, dropBtn.dataset.mob, dropBtn.dataset.item);
+        return;
+      }
+      const mobBtn = e.target.closest("[data-action='delete-mob']");
+      if (mobBtn) {
+        deleteMob(mobBtn.dataset.floor, mobBtn.dataset.mob);
+      }
+    });
 
     async function connect() {
       const tok = els.tokenInput.value.trim();
@@ -200,7 +251,9 @@
 
         els.editorSection.classList.remove("hidden");
         renderBanners();
+        renderActivity(data.activity);
         setStatus(els.authStatus, "Connected.", true);
+        if (cachedMobs.length === 0) loadModerationDrops();
       } catch (err) {
         els.editorSection.classList.add("hidden");
         setStatus(els.authStatus, `Failed: ${err.message}`, false);
@@ -237,9 +290,19 @@
               </select>
             </div>
             <div>
-              <label>Badge Label (optional)</label>
-              <input type="text" class="f-badge" value="${escAttr(b.badge || "")}" placeholder="e.g. URGENT or COMMUNITY ANNOUNCEMENT" />
+              <label>Text Effect</label>
+              <select class="f-effect">
+                <option value="none" ${(!b.effect || b.effect === "none") ? "selected" : ""}>Normal (No Effect)</option>
+                <option value="sparkle" ${b.effect === "sparkle" ? "selected" : ""}>Sparkle (&#10022; Shimmer)</option>
+                <option value="flash" ${b.effect === "flash" ? "selected" : ""}>Flash / Pulse</option>
+                <option value="glow" ${b.effect === "glow" ? "selected" : ""}>Glow</option>
+                <option value="rainbow" ${b.effect === "rainbow" ? "selected" : ""}>Rainbow Shimmer</option>
+              </select>
             </div>
+          </div>
+          <div>
+            <label>Badge Label (optional)</label>
+            <input type="text" class="f-badge" value="${escAttr(b.badge || "")}" placeholder="e.g. URGENT or COMMUNITY ANNOUNCEMENT" />
           </div>
           <div>
             <label>Title / Headline</label>
@@ -256,6 +319,7 @@
         const idx = Number(el.getAttribute("data-idx"));
         el.querySelector(".f-enabled").addEventListener("change", (e) => { banners[idx].enabled = e.target.checked; });
         el.querySelector(".f-style").addEventListener("change", (e) => { banners[idx].style = e.target.value; });
+        el.querySelector(".f-effect").addEventListener("change", (e) => { banners[idx].effect = e.target.value; });
         el.querySelector(".f-badge").addEventListener("input", (e) => { banners[idx].badge = e.target.value; });
         el.querySelector(".f-title").addEventListener("input", (e) => { banners[idx].title = e.target.value; });
         el.querySelector(".f-body").addEventListener("input", (e) => { banners[idx].body = e.target.value; });
@@ -304,6 +368,150 @@
         setStatus(els.configStatus, "Saved!", true);
       } catch (err) {
         setStatus(els.configStatus, `Error: ${err.message}`, false);
+      }
+    }
+
+    function formatUkTime(ts) {
+      if (!ts) return "—";
+      const s = String(ts).trim();
+      const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)
+        ? s.replace(" ", "T") + "Z"
+        : s;
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return s;
+      return new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Europe/London",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+        timeZoneName: "short",
+      }).format(d);
+    }
+
+    function renderActivity(activity) {
+      if (!activity) return;
+      els.activitySummary.innerHTML =
+        `<strong>Active viewers right now:</strong> ${(activity.activeViewers || 0).toLocaleString()} &bull; ` +
+        `Total events in D1: ${(activity.totalEvents || 0).toLocaleString()} &bull; ` +
+        `Latest ingest (UK): ${escHtml(formatUkTime(activity.latestIngestUtc))}`;
+      const rows = activity.recentEvents || [];
+      if (rows.length === 0) {
+        els.activityFeed.innerHTML = '<span class="muted">No events recorded yet.</span>';
+        return;
+      }
+      els.activityFeed.innerHTML = rows.map((r) => `
+        <div style="padding:3px 0;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span><strong>${escHtml(r.event_type)}</strong> &bull; ${escHtml(r.floor_name)} &bull; ${escHtml(r.mob_name)}${r.item_name ? ` &rarr; <strong>${escHtml(r.item_name)}</strong> x${r.quantity}` : ""}</span>
+          <span class="muted">v${escHtml(r.mod_version || "?")} &bull; ${escHtml(formatUkTime(r.created_at))}</span>
+        </div>
+      `).join("");
+    }
+
+    async function loadModerationDrops() {
+      setStatus(els.modStatus, "Loading drops...", true);
+      try {
+        const resp = await fetch(`${API_BASE}/api/drops`, { cache: "no-store" });
+        const data = await resp.json();
+        cachedMobs = data.mobs || [];
+        const prevFloor = els.modFloorFilter.value;
+        const floors = Array.from(new Set(cachedMobs.map((m) => m.floorName)));
+        els.modFloorFilter.innerHTML = '<option value="">All Floors</option>' +
+          floors.map((f) => `<option value="${escAttr(f)}">${escHtml(f)}</option>`).join("");
+        if (prevFloor && floors.includes(prevFloor)) els.modFloorFilter.value = prevFloor;
+        renderModerationList();
+        setStatus(els.modStatus, `Loaded ${cachedMobs.length} mobs.`, true);
+      } catch (err) {
+        setStatus(els.modStatus, `Error: ${err.message}`, false);
+      }
+    }
+
+    function renderModerationList() {
+      const floorVal = els.modFloorFilter.value;
+      const q = els.modSearchInput.value.trim().toLowerCase();
+      const filtered = cachedMobs.filter((m) => {
+        if (floorVal && m.floorName !== floorVal) return false;
+        if (!q) return true;
+        if (m.floorName.toLowerCase().includes(q) || m.mobName.toLowerCase().includes(q)) return true;
+        return (m.drops || []).some((d) => d.itemName.toLowerCase().includes(q));
+      }).slice(0, 40);
+
+      if (filtered.length === 0) {
+        els.moderationList.innerHTML = '<p class="muted">No matching mobs or drops.</p>';
+        return;
+      }
+
+      els.moderationList.innerHTML = filtered.map((m) => {
+        const uniqueDrops = [];
+        const seen = new Set();
+        for (const d of m.drops || []) {
+          const k = d.itemName.toLowerCase();
+          if (!seen.has(k)) {
+            seen.add(k);
+            uniqueDrops.push(d);
+          }
+        }
+        const dropsHtml = uniqueDrops.map((d) => `
+          <div class="row" style="justify-content:space-between;padding:5px 10px;border-top:1px solid #e2e8f0;font-size:12.5px;">
+            <span>${escHtml(d.itemName)} <span class="muted">(${escHtml(d.rarity || "COMMON")})</span></span>
+            <button type="button" class="btn-danger" data-action="delete-drop"
+              data-floor="${escAttr(m.floorName)}" data-mob="${escAttr(m.mobName)}" data-item="${escAttr(d.itemName)}"
+              style="padding:2px 8px;font-size:11.5px;">Delete Drop</button>
+          </div>
+        `).join("");
+
+        return `
+          <div style="border:1px solid #cbd5e1;border-radius:6px;background:#fff;margin-bottom:10px;">
+            <div class="row" style="justify-content:space-between;padding:6px 10px;background:#f1f5f9;">
+              <span><strong>${escHtml(m.floorName)}</strong> &bull; ${escHtml(m.mobName)} <span class="muted">(${m.kills} kills)</span></span>
+              <button type="button" class="btn-danger" data-action="delete-mob"
+                data-floor="${escAttr(m.floorName)}" data-mob="${escAttr(m.mobName)}"
+                style="padding:2px 8px;font-size:11.5px;">Delete Mob</button>
+            </div>
+            ${dropsHtml || '<div class="muted" style="padding:6px 10px;">No drops</div>'}
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function deleteDrop(floorName, mobName, itemName) {
+      if (!confirm(`Delete ALL "${itemName}" drops from ${mobName} (${floorName})?`)) return;
+      const tok = els.tokenInput.value.trim();
+      setStatus(els.modStatus, `Deleting ${itemName}...`, true);
+      try {
+        const resp = await fetch(`${API_BASE}/admin/delete-drop`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok}` },
+          body: JSON.stringify({ floorName, mobName, itemName }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        setStatus(els.modStatus, `Deleted "${itemName}" (${data.deletedEvents} events).`, true);
+        await loadModerationDrops();
+      } catch (err) {
+        setStatus(els.modStatus, `Error: ${err.message}`, false);
+      }
+    }
+
+    async function deleteMob(floorName, mobName) {
+      if (!confirm(`Delete mob "${mobName}" (${floorName}) and ALL of its kills & drops?`)) return;
+      const tok = els.tokenInput.value.trim();
+      setStatus(els.modStatus, `Deleting ${mobName}...`, true);
+      try {
+        const resp = await fetch(`${API_BASE}/admin/delete-mob`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok}` },
+          body: JSON.stringify({ floorName, mobName }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        setStatus(els.modStatus, `Deleted "${mobName}" (${data.deletedEvents} events).`, true);
+        await loadModerationDrops();
+      } catch (err) {
+        setStatus(els.modStatus, `Error: ${err.message}`, false);
       }
     }
 

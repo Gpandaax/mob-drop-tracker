@@ -48,3 +48,7 @@ mob_drop_logs/
 .dev.vars
 .wrangler/
 node_modules/
+*.jks
+*.p12
+*.keystore
+signing.properties

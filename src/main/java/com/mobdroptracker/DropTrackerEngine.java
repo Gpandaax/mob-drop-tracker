@@ -132,9 +132,10 @@ public final class DropTrackerEngine {
         long lastSeenAtMs;
         boolean dying;
         boolean seenLogged;
+        boolean npcOrPet;
 
         MobSnapshot(int entityId, int floorNumber, String floorName, String mobName, boolean hasLabelName, String mobId,
-                    boolean elite, Vec3 lastPos, float lastHealth, boolean dying, long now) {
+                    boolean elite, Vec3 lastPos, float lastHealth, boolean dying, boolean npcOrPet, long now) {
             this.entityId = entityId;
             this.floorNumber = floorNumber;
             this.floorName = floorName;
@@ -145,6 +146,7 @@ public final class DropTrackerEngine {
             this.lastPos = lastPos;
             this.lastHealth = lastHealth;
             this.dying = dying;
+            this.npcOrPet = npcOrPet;
             this.firstSeenAtMs = now;
             this.lastSeenAtMs = now;
         }
@@ -190,6 +192,7 @@ public final class DropTrackerEngine {
         final long killedAtMs;
         boolean hasReceivedInventoryDrop;
         long firstInventoryDropAtMs;
+        boolean ambiguousOverlap;
 
         KillWindow(int floorNumber, String floorName, String mobName, String mobId, boolean elite, Vec3 deathPos, long killedAtMs) {
             this.floorNumber = floorNumber;
@@ -201,11 +204,15 @@ public final class DropTrackerEngine {
             this.killedAtMs = killedAtMs;
         }
 
-        boolean canAcceptInventoryDrop(long detectedAtMs, long inventoryWindowMs) {
+        boolean isWithinRawInventoryWindow(long detectedAtMs, long inventoryWindowMs) {
             if (detectedAtMs < killedAtMs - PRE_KILL_INVENTORY_BUFFER_MS) {
                 return false;
             }
-            if (detectedAtMs - killedAtMs > inventoryWindowMs) {
+            return detectedAtMs - killedAtMs <= inventoryWindowMs;
+        }
+
+        boolean canAcceptInventoryDrop(long detectedAtMs, long inventoryWindowMs) {
+            if (!isWithinRawInventoryWindow(detectedAtMs, inventoryWindowMs)) {
                 return false;
             }
             if (hasReceivedInventoryDrop && (detectedAtMs - firstInventoryDropAtMs > POST_FIRST_DROP_GRACE_MS)) {
@@ -225,10 +232,43 @@ public final class DropTrackerEngine {
     private static final class PendingDespawnKill {
         final EngagedMob mob;
         final long leftAtMs;
+        final boolean damagedOrEngaged;
 
-        PendingDespawnKill(EngagedMob mob, long leftAtMs) {
+        PendingDespawnKill(EngagedMob mob, long leftAtMs, boolean damagedOrEngaged) {
             this.mob = mob;
             this.leftAtMs = leftAtMs;
+            this.damagedOrEngaged = damagedOrEngaged;
+        }
+    }
+
+    private static final class RecentDeathSound {
+        final String soundId;
+        final String entityHint;
+        final Vec3 pos;
+        final long playedAtMs;
+        boolean consumed;
+
+        RecentDeathSound(String soundId, String entityHint, Vec3 pos, long playedAtMs) {
+            this.soundId = soundId;
+            this.entityHint = entityHint;
+            this.pos = pos;
+            this.playedAtMs = playedAtMs;
+        }
+    }
+
+    private static final class UncreditedDeath {
+        final int entityId;
+        final String mobName;
+        final String mobId;
+        final boolean elite;
+        final long diedAtMs;
+
+        UncreditedDeath(int entityId, String mobName, String mobId, boolean elite, long diedAtMs) {
+            this.entityId = entityId;
+            this.mobName = mobName;
+            this.mobId = mobId;
+            this.elite = elite;
+            this.diedAtMs = diedAtMs;
         }
     }
 
@@ -282,6 +322,8 @@ public final class DropTrackerEngine {
     private final Map<String, String> baseNameByMobId = new HashMap<>();
     private final List<KillWindow> activeKillWindows = new ArrayList<>();
     private final List<PendingDespawnKill> pendingDespawnKills = new ArrayList<>();
+    private final List<RecentDeathSound> recentDeathSounds = new ArrayList<>();
+    private final Map<Integer, UncreditedDeath> recentUncreditedDeaths = new HashMap<>();
     private final Map<Integer, TrackedWorldItem> worldItems = new HashMap<>();
     private final List<RecentWorldPickup> recentWorldPickups = new ArrayList<>();
     private final List<PendingInventoryDrop> pendingInventoryDrops = new ArrayList<>();
@@ -295,9 +337,10 @@ public final class DropTrackerEngine {
     private static final double MULTI_MOB_WORLD_TIE_MARGIN = 0.5;
     private static final long COMBAT_ACTION_WINDOW_MS = 6000L;
     private static final double MAX_PLAYER_STRIKE_DISTANCE = 14.0;
-    private static final long INVENTORY_SETTLE_MS = 350L;
-    private static final long PRE_KILL_INVENTORY_BUFFER_MS = 1500L;
-    private static final long POST_FIRST_DROP_GRACE_MS = 1000L;
+    private static final double UNCREDITED_DEATH_AMBIGUITY_RADIUS_SQ = 64.0;
+    private static final long INVENTORY_SETTLE_MS = 500L;
+    private static final long PRE_KILL_INVENTORY_BUFFER_MS = 1000L;
+    private static final long POST_FIRST_DROP_GRACE_MS = 1200L;
     private static final long FRESH_KILL_MATCH_MS = 1500L;
     private static final long WORLD_ITEM_CACHE_MS = 360000L; // 6 minutes (covers 5-minute ground item lifetime)
     private static final Set<String> COMMON_CONSUMABLE_REMAINDER_IDS = Set.of(
@@ -342,7 +385,7 @@ public final class DropTrackerEngine {
             "tide-touched"
     );
     private static final Pattern PET_TAG_PATTERN = Pattern.compile(
-            "\\[(?:Hungry|Starving|Full|Happy|Tired|Sleeping|Resting|Following|Staying|Pet|Companion|Summon|Mount)\\]|\\bOwner\\s*:",
+            "\\[(?:Hungry|Starving|Full|Happy|Content|Satisfied|Satiated|Fed|Well-Fed|Healthy|Loyal|Tamed|Bonded|Tired|Sleeping|Resting|Sit|Sitting|Stand|Standing|Follow|Following|Stay|Staying|Guard|Guarding|Assist|Assisting|Pet|Companion|Summon|Mount)\\]|\\b(?:Owner|Tamed\\s+by|Owned\\s+by|Master)\\s*:",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern NPC_OR_PET_ID_PATTERN = Pattern.compile(
             ":(?:guest|garrison|forgemaster|villager|townsperson|npc|merchant|shopkeeper|vendor|banker|blacksmith|innkeeper|auctioneer|summon|pet|companion)(?:_|$)",
@@ -392,7 +435,7 @@ public final class DropTrackerEngine {
     }
 
     private boolean isTrackingActive() {
-        return trackingEnabled && !UpdateChecker.isBlockedByMinVersion();
+        return trackingEnabled && BuildIntegrity.isValid() && !UpdateChecker.isBlockedByMinVersion();
     }
 
     public boolean isHudEnabled() {
@@ -468,6 +511,8 @@ public final class DropTrackerEngine {
         engagedMobs.clear();
         activeKillWindows.clear();
         pendingDespawnKills.clear();
+        recentDeathSounds.clear();
+        recentUncreditedDeaths.clear();
         worldItems.clear();
         recentWorldPickups.clear();
         pendingInventoryDrops.clear();
@@ -669,9 +714,9 @@ public final class DropTrackerEngine {
         // not a still-alive neighboring mob standing nearby.
         String soundEntityHint = extractDeathSoundEntityHint(id);
         boolean recentKillAtSoundPos = hasRecentKillNear(soundPos, 16.0, 1500L, now, soundEntityHint);
-        boolean dyingUnengagedMobNear = hasDyingUnengagedMobNear(level, soundPos, 16.0);
 
-        // First check active engaged mobs near the death/shatter sound
+        // Priority 1: Active engaged mobs near the sound that are ALREADY dead/dying or missing from the level.
+        // Never falsely mark a still-alive neighboring engaged mob as killed on sound.
         EngagedMob bestEngaged = null;
         double bestDistSq = maxDistSq;
         for (EngagedMob mob : engagedMobs.values()) {
@@ -681,13 +726,11 @@ public final class DropTrackerEngine {
             if (level != null) {
                 Entity entity = level.getEntity(mob.entityId);
                 if (entity instanceof LivingEntity living && !isEntityDeadOrDying(living)) {
-                    if (recentKillAtSoundPos || dyingUnengagedMobNear) {
-                        continue;
-                    }
-                    if (soundEntityHint != null && !doesSoundHintMatchMob(soundEntityHint, mob.mobId, mob.mobName)) {
-                        continue;
-                    }
+                    continue;
                 }
+            }
+            if (soundEntityHint != null && !doesSoundHintMatchMob(soundEntityHint, mob.mobId, mob.mobName)) {
+                continue;
             }
             double distSq = mob.lastPos.distanceToSqr(soundPos);
             if (distSq <= bestDistSq) {
@@ -701,7 +744,7 @@ public final class DropTrackerEngine {
             return;
         }
 
-        // Otherwise check recently despawned/shattered mobs near the sound
+        // Priority 2: Recently despawned/shattered mobs near the sound (prefer damaged/engaged over unconfirmed)
         PendingDespawnKill bestPending = null;
         bestDistSq = maxDistSq;
         for (PendingDespawnKill pending : pendingDespawnKills) {
@@ -712,56 +755,56 @@ public final class DropTrackerEngine {
                 continue;
             }
             double distSq = pending.mob.lastPos.distanceToSqr(soundPos);
-            if (distSq <= bestDistSq) {
-                bestDistSq = distSq;
-                bestPending = pending;
+            if (distSq <= maxDistSq) {
+                boolean betterPriority = bestPending == null
+                        || (pending.damagedOrEngaged && !bestPending.damagedOrEngaged)
+                        || (pending.damagedOrEngaged == bestPending.damagedOrEngaged && distSq < bestDistSq);
+                if (betterPriority) {
+                    bestDistSq = distSq;
+                    bestPending = pending;
+                }
             }
         }
         if (bestPending != null) {
             pendingDespawnKills.remove(bestPending);
-            recordMobKill(bestPending.mob, now);
+            recordMobKill(bestPending.mob, bestPending.leftAtMs);
             debugChat("Kill confirmed via shatter sound (" + id + "): " + bestPending.mob.mobName);
             return;
         }
 
-        // Fallback: catch unengaged mobs killed via AoE/afterimage sword skills when their death/shatter sound plays
+        // Priority 3: Catch unengaged mobs that are actually dead/dying near the sound during active combat
         if (level != null && mc.player != null && (now - lastCombatActionMs <= COMBAT_ACTION_WINDOW_MS)) {
             double searchRadius = Math.sqrt(maxDistSq) + 1.0;
             AABB soundBox = new AABB(soundPos.x - searchRadius, soundPos.y - searchRadius, soundPos.z - searchRadius,
                     soundPos.x + searchRadius, soundPos.y + searchRadius, soundPos.z + searchRadius);
             List<LivingEntity> dyingMatches = new ArrayList<>();
-            LivingEntity bestAliveFallback = null;
-            bestDistSq = maxDistSq;
             for (LivingEntity living : level.getEntitiesOfClass(LivingEntity.class, soundBox, this::isTrackableMob)) {
-                if (engagedMobs.containsKey(living.getId())) {
+                if (engagedMobs.containsKey(living.getId()) || !isEntityDeadOrDying(living)) {
                     continue;
                 }
-                boolean entityDying = isEntityDeadOrDying(living);
                 String mobId = BuiltInRegistries.ENTITY_TYPE.getKey(living.getType()).toString();
                 MobSnapshot snap = nearbyMobSnapshots.get(living.getId());
+                if (snap != null && snap.npcOrPet) {
+                    continue;
+                }
                 String mobName = snap != null && !snap.mobName.isBlank()
                         ? snap.mobName
                         : normalizeMobName(resolveMobName(level, living), mobId, resolveMobElite(level, living, ""), false);
-                if (!entityDying) {
-                    if (recentKillAtSoundPos || dyingUnengagedMobNear) {
-                        continue;
-                    }
-                    if (soundEntityHint == null || !doesSoundHintMatchMob(soundEntityHint, mobId, mobName)) {
-                        continue;
-                    }
+                if (soundEntityHint != null && !doesSoundHintMatchMob(soundEntityHint, mobId, mobName)) {
+                    continue;
                 }
-                if (!isLikelyPlayerStrike(level, mc.player, living) || isNpcOrPlayerPet(level, living, mobId, mobName)) {
+                if (isNpcOrPlayerPet(level, living, mobId, mobName)) {
                     continue;
                 }
                 double distSq = living.position().distanceToSqr(soundPos);
                 if (distSq > maxDistSq) {
                     continue;
                 }
-                if (entityDying) {
+                if (isLikelyPlayerStrike(level, mc.player, living)) {
                     dyingMatches.add(living);
-                } else if (distSq <= bestDistSq) {
-                    bestDistSq = distSq;
-                    bestAliveFallback = living;
+                } else if (living.distanceToSqr(mc.player) <= UNCREDITED_DEATH_AMBIGUITY_RADIUS_SQ) {
+                    boolean elite = (snap != null && snap.elite) || resolveMobElite(level, living, mobName);
+                    recordUncreditedNearbyDeath(living.getId(), mobName, mobId, elite, now);
                 }
             }
             if (!dyingMatches.isEmpty()) {
@@ -773,14 +816,14 @@ public final class DropTrackerEngine {
                         debugChat("Kill confirmed via sound (" + id + "): " + engaged.mobName);
                     }
                 }
-            } else if (bestAliveFallback != null) {
-                engageMob(level, bestAliveFallback, now);
-                EngagedMob engaged = engagedMobs.get(bestAliveFallback.getId());
-                if (engaged != null && !engaged.killRecorded) {
-                    recordMobKill(engaged, now);
-                    debugChat("Kill confirmed via sound (" + id + "): " + engaged.mobName);
-                }
+                return;
             }
+        }
+
+        // If the sound played just before entity removal arrives on the client, cache it briefly
+        // so onEntityLeaveLevel can confirm the exact mob that actually vanishes.
+        if (!recentKillAtSoundPos) {
+            recentDeathSounds.add(new RecentDeathSound(id, soundEntityHint, soundPos, now));
         }
     }
 
@@ -804,7 +847,7 @@ public final class DropTrackerEngine {
 
         if (entity instanceof ItemEntity itemEntity) {
             TrackedWorldItem tracked = worldItems.remove(itemEntity.getId());
-            if (mc.player != null && itemEntity.distanceToSqr(mc.player) <= 36.0) {
+            if (mc.player != null && itemEntity.distanceToSqr(mc.player) <= 64.0) {
                 ItemStack liveStack = itemEntity.getItem();
                 ItemSignature sig = !liveStack.isEmpty()
                         ? ItemSignature.of(liveStack)
@@ -834,13 +877,22 @@ public final class DropTrackerEngine {
         if (entity instanceof LivingEntity living && isTrackableMob(living)) {
             MobSnapshot snap = nearbyMobSnapshots.remove(living.getId());
             EngagedMob engaged = engagedMobs.remove(living.getId());
+            if (snap != null && snap.npcOrPet) {
+                return;
+            }
             boolean dyingNow = living.isDeadOrDying() || living.getHealth() <= 0.0f || living.deathTime > 0;
             if (engaged != null) {
                 if (!engaged.killRecorded) {
-                    if (dyingNow) {
+                    RecentDeathSound matchedSound = consumeMatchingDeathSound(living.position(), engaged.mobId, engaged.mobName, now);
+                    if (dyingNow || matchedSound != null) {
                         recordMobKill(engaged, now);
-                    } else if (mc.player != null && now - engaged.lastHitTimeMs <= 5000L && living.distanceToSqr(mc.player) <= 256.0) {
-                        pendingDespawnKills.add(new PendingDespawnKill(engaged, now));
+                        if (!dyingNow && matchedSound != null) {
+                            debugChat("Kill confirmed via prior sound (" + matchedSound.soundId + "): " + engaged.mobName);
+                        }
+                    } else if (mc.player != null
+                            && now - engaged.lastHitTimeMs <= ClientConfig.KILL_ENGAGEMENT_TIMEOUT_MS.get()
+                            && living.distanceToSqr(mc.player) <= 400.0) {
+                        pendingDespawnKills.add(new PendingDespawnKill(engaged, now, true));
                     }
                 }
             } else if (mc.player != null && mc.level != null) {
@@ -857,17 +909,38 @@ public final class DropTrackerEngine {
                     boolean recentCombat = (now - lastCombatActionMs <= COMBAT_ACTION_WINDOW_MS);
                     boolean hitByProj = hasProjectileNearMob(living, collectRecentProjectilePositions(now));
                     boolean likelyHit = hitByProj || (recentCombat && isLikelyPlayerStrike(mc.level, mc.player, living));
-                    if ((dyingNow || tookDamage) && likelyHit) {
+                    RecentDeathSound matchedSound = consumeMatchingDeathSound(living.position(), mobId, mobName, now);
+                    double playerDistSq = living.distanceToSqr(mc.player);
+                    if ((dyingNow || matchedSound != null) && likelyHit) {
                         EngagedMob candidate = new EngagedMob(living.getId(),
                                 snap != null ? snap.floorNumber : floor.floorNumber(),
                                 snap != null ? snap.floorName : floor.floorName(),
                                 mobName, resolved.fromLabel(), mobId, elite,
                                 living.position(), living.getHealth(), living.hurtTime, now);
-                        if (dyingNow) {
-                            recordMobKill(candidate, now);
-                        } else if (living.distanceToSqr(mc.player) <= 256.0) {
-                            pendingDespawnKills.add(new PendingDespawnKill(candidate, now));
+                        recordMobKill(candidate, now);
+                        if (!dyingNow && matchedSound != null) {
+                            debugChat("Kill confirmed via prior sound (" + matchedSound.soundId + "): " + candidate.mobName);
                         }
+                    } else if (tookDamage && likelyHit && playerDistSq <= 400.0) {
+                        EngagedMob candidate = new EngagedMob(living.getId(),
+                                snap != null ? snap.floorNumber : floor.floorNumber(),
+                                snap != null ? snap.floorName : floor.floorName(),
+                                mobName, resolved.fromLabel(), mobId, elite,
+                                living.position(), living.getHealth(), living.hurtTime, now);
+                        pendingDespawnKills.add(new PendingDespawnKill(candidate, now, true));
+                    } else if (!dyingNow && !tookDamage && likelyHit
+                            && playerDistSq <= MAX_PLAYER_STRIKE_DISTANCE * MAX_PLAYER_STRIKE_DISTANCE
+                            && (snap != null && now - snap.firstSeenAtMs >= 150L)) {
+                        // Instant-shatter AoE one-shots can despawn before client health/hurtTime syncs;
+                        // queue as unconfirmed so shatter sound confirms or overlapping drops flag ambiguity.
+                        EngagedMob candidate = new EngagedMob(living.getId(),
+                                snap.floorNumber, snap.floorName,
+                                mobName, resolved.fromLabel(), mobId, elite,
+                                living.position(), living.getHealth(), living.hurtTime, now);
+                        pendingDespawnKills.add(new PendingDespawnKill(candidate, now, false));
+                    } else if ((dyingNow || matchedSound != null) && recentCombat
+                            && playerDistSq <= UNCREDITED_DEATH_AMBIGUITY_RADIUS_SQ) {
+                        recordUncreditedNearbyDeath(living.getId(), mobName, mobId, elite, now);
                     }
                 }
             }
@@ -934,10 +1007,11 @@ public final class DropTrackerEngine {
 
     private void scanNearbyMobs(ClientLevel level, LocalPlayer player, long now) {
         AABB box = player.getBoundingBox().inflate(20.0);
+        AABB projectileBox = player.getBoundingBox().inflate(28.0);
         boolean recentCombat = (now - lastCombatActionMs <= COMBAT_ACTION_WINDOW_MS);
         FloorInfo floor = resolveFloor(level);
 
-        List<Vec3> activePlayerProjectiles = collectPlayerProjectilePositions(level, player, box, now);
+        List<Vec3> activePlayerProjectiles = collectPlayerProjectilePositions(level, player, projectileBox, now);
 
         for (LivingEntity living : level.getEntitiesOfClass(LivingEntity.class, box, this::isTrackableMob)) {
             int id = living.getId();
@@ -952,13 +1026,14 @@ public final class DropTrackerEngine {
             boolean elite = resolveMobElite(level, living, resolved.name());
             boolean effectiveElite = elite || (prev != null && prev.elite);
             String name = normalizeMobName(resolved.name(), mobId, effectiveElite, resolved.fromLabel());
+            boolean npcOrPet = (prev != null && prev.npcOrPet) || isNpcOrPlayerPet(level, living, mobId, name);
 
             boolean tookDamage = living.hurtTime > 0 || (prev != null && health < prev.lastHealth - 0.01f);
             boolean hitByPlayerProjectile = tookDamage && hasProjectileNearMob(living, activePlayerProjectiles);
 
             if (prev == null) {
                 prev = new MobSnapshot(id, floor.floorNumber(), floor.floorName(), name, resolved.fromLabel(),
-                        mobId, elite, living.position(), health, dyingNow, now);
+                        mobId, elite, living.position(), health, dyingNow, npcOrPet, now);
                 nearbyMobSnapshots.put(id, prev);
             } else {
                 if (!dyingNow && !name.isBlank() && (resolved.fromLabel() || !prev.hasLabelName)) {
@@ -970,12 +1045,20 @@ public final class DropTrackerEngine {
                 if (elite) {
                     prev.elite = true;
                 }
+                if (npcOrPet) {
+                    prev.npcOrPet = true;
+                }
                 prev.floorNumber = floor.floorNumber();
                 prev.floorName = floor.floorName();
                 prev.lastPos = living.position();
                 prev.lastHealth = health;
                 prev.dying = prev.dying || dyingNow;
                 prev.lastSeenAtMs = now;
+            }
+
+            if (prev.npcOrPet) {
+                engagedMobs.remove(id);
+                continue;
             }
 
             if (!prev.seenLogged
@@ -989,7 +1072,7 @@ public final class DropTrackerEngine {
                 prev.lastHurtAtMs = now;
                 boolean likelyHit = hitByPlayerProjectile
                         || (recentCombat && isLikelyPlayerStrike(level, player, living));
-                if (likelyHit && !isNpcOrPlayerPet(level, living, mobId, prev.mobName)) {
+                if (likelyHit) {
                     engageMob(level, living, now);
                 }
             }
@@ -999,11 +1082,13 @@ public final class DropTrackerEngine {
                 boolean recentHurt = (now - prev.lastHurtAtMs <= 4000L) || freshOneShot;
                 boolean likelyHit = hitByPlayerProjectile
                         || (recentCombat && isLikelyPlayerStrike(level, player, living));
-                if (recentHurt && likelyHit && !isNpcOrPlayerPet(level, living, mobId, prev.mobName)) {
+                if (recentHurt && likelyHit) {
                     EngagedMob killerTarget = new EngagedMob(id, floor.floorNumber(), floor.floorName(),
                             prev.mobName, prev.hasLabelName, mobId, prev.elite, living.position(), health, living.hurtTime, now);
                     engagedMobs.put(id, killerTarget);
                     recordMobKill(killerTarget, now);
+                } else if (recentCombat && living.distanceToSqr(player) <= UNCREDITED_DEATH_AMBIGUITY_RADIUS_SQ) {
+                    recordUncreditedNearbyDeath(id, prev.mobName, mobId, prev.elite, now);
                 }
             }
         }
@@ -1437,7 +1522,7 @@ public final class DropTrackerEngine {
         if (projectilePositions.isEmpty()) {
             return false;
         }
-        AABB expanded = mob.getBoundingBox().inflate(2.5);
+        AABB expanded = mob.getBoundingBox().inflate(3.5);
         for (Vec3 pos : projectilePositions) {
             if (expanded.contains(pos)) {
                 return true;
@@ -1543,6 +1628,23 @@ public final class DropTrackerEngine {
         return false;
     }
 
+    private boolean isSuppressedByChestOrContainerRaw(long checkTimeMs) {
+        if (checkTimeMs >= lastChestInteractMs - 100L
+                && checkTimeMs - lastChestInteractMs <= CHEST_INTERACT_SUPPRESS_MS) {
+            return true;
+        }
+        return checkTimeMs >= lastExternalContainerClosedMs - 100L
+                && checkTimeMs - lastExternalContainerClosedMs <= CONTAINER_CLOSE_COOLDOWN_MS;
+    }
+
+    private boolean isSuppressedByInteractPickupRaw(PendingInventoryDrop pending) {
+        if (pending.interactKeyDownAtDetect) {
+            return true;
+        }
+        return pending.detectedAtMs >= lastInteractPickupMs - 100L
+                && pending.detectedAtMs - lastInteractPickupMs <= INTERACT_PICKUP_SUPPRESS_MS;
+    }
+
     private int consumePendingInventoryDrop(ItemSignature sig, int count) {
         int remaining = count;
         Iterator<PendingInventoryDrop> it = pendingInventoryDrops.iterator();
@@ -1554,6 +1656,20 @@ public final class DropTrackerEngine {
                 pending.remainingCount -= used;
                 if (pending.remainingCount <= 0) {
                     it.remove();
+                }
+            }
+        }
+        if (remaining > 0) {
+            Iterator<PendingInventoryDrop> fallbackIt = pendingInventoryDrops.iterator();
+            while (fallbackIt.hasNext() && remaining > 0) {
+                PendingInventoryDrop pending = fallbackIt.next();
+                if (isSameItemIdentity(pending.signature, sig)) {
+                    int used = Math.min(remaining, pending.remainingCount);
+                    remaining -= used;
+                    pending.remainingCount -= used;
+                    if (pending.remainingCount <= 0) {
+                        fallbackIt.remove();
+                    }
                 }
             }
         }
@@ -1570,10 +1686,11 @@ public final class DropTrackerEngine {
             }
 
             KillWindow matched = findBestInventoryKillWindow(pending.detectedAtMs);
-            boolean hasFreshKill = matched != null
-                    && Math.abs(pending.detectedAtMs - matched.killedAtMs) <= FRESH_KILL_MATCH_MS
+            boolean hasFreshPastKill = matched != null
+                    && matched.killedAtMs <= pending.detectedAtMs
+                    && (pending.detectedAtMs - matched.killedAtMs <= FRESH_KILL_MATCH_MS)
                     && (now - matched.killedAtMs >= INVENTORY_SETTLE_MS);
-            if (!hasFreshKill && ageMs < PRE_KILL_INVENTORY_BUFFER_MS) {
+            if (!hasFreshPastKill && ageMs < PRE_KILL_INVENTORY_BUFFER_MS) {
                 continue;
             }
 
@@ -1583,6 +1700,14 @@ public final class DropTrackerEngine {
             }
 
             if (matched == null) {
+                if (isSuppressedByChestOrContainerRaw(pending.detectedAtMs)) {
+                    debugChat("Ignored chest/container item: " + pending.signature.displayName() + " x" + pending.remainingCount);
+                    continue;
+                }
+                if (isSuppressedByInteractPickupRaw(pending)) {
+                    debugChat("Ignored E-interact pickup: " + pending.signature.displayName() + " x" + pending.remainingCount);
+                    continue;
+                }
                 matched = promoteMostRecentPendingDespawn(pending.detectedAtMs);
             }
             if (matched == null) {
@@ -1601,17 +1726,23 @@ public final class DropTrackerEngine {
             }
 
             List<String> ambiguousCandidates = collectAmbiguousInventoryCandidates(matched, pending.detectedAtMs, now);
-            matched.markInventoryDropReceived(pending.detectedAtMs);
             if (!ambiguousCandidates.isEmpty()) {
                 debugChat("Skipped ambiguous inventory drop (" + String.join(", ", ambiguousCandidates) + "): "
                         + pending.signature.displayName() + " x" + pending.remainingCount);
                 continue;
             }
 
+            matched.markInventoryDropReceived(pending.detectedAtMs);
             recordDropEvent(matched.floorNumber, matched.floorName,
                     matched.mobName, matched.mobId, matched.elite,
                     pending.itemInfo, pending.remainingCount, "INVENTORY");
         }
+    }
+
+    private static boolean isSameItemIdentity(ItemSignature a, ItemSignature b) {
+        return a != null && b != null
+                && Objects.equals(a.itemId(), b.itemId())
+                && Objects.equals(a.displayName(), b.displayName());
     }
 
     private int subtractRecentWorldPickups(ItemSignature sig, int gained) {
@@ -1628,12 +1759,29 @@ public final class DropTrackerEngine {
                 }
             }
         }
+        if (remaining > 0) {
+            Iterator<RecentWorldPickup> fallbackIt = recentWorldPickups.iterator();
+            while (fallbackIt.hasNext() && remaining > 0) {
+                RecentWorldPickup pickup = fallbackIt.next();
+                if (isSameItemIdentity(pickup.signature, sig)) {
+                    int used = Math.min(remaining, pickup.remainingCount);
+                    remaining -= used;
+                    pickup.remainingCount -= used;
+                    if (pickup.remainingCount <= 0) {
+                        fallbackIt.remove();
+                    }
+                }
+            }
+        }
         return remaining;
     }
 
     private void engageMob(ClientLevel level, LivingEntity living, long now) {
         FloorInfo floor = resolveFloor(level);
         MobSnapshot snap = nearbyMobSnapshots.get(living.getId());
+        if (snap != null && snap.npcOrPet) {
+            return;
+        }
         boolean dyingNow = isEntityDeadOrDying(living);
         ResolvedName resolved = dyingNow && snap != null && !snap.mobName.isBlank()
                 ? new ResolvedName(snap.mobName, snap.hasLabelName)
@@ -1722,9 +1870,23 @@ public final class DropTrackerEngine {
                 return true;
             }
         }
+        if (living != null) {
+            for (Entity passenger : living.getPassengers()) {
+                String raw = readEntityLabelText(passenger);
+                if (raw != null && !raw.isBlank()) {
+                    String clean = stripFormatting(raw);
+                    if (PET_TAG_PATTERN.matcher(clean).find() || NPC_NAME_PATTERN.matcher(clean.trim()).matches()) {
+                        return true;
+                    }
+                }
+            }
+        }
         if (level != null && living != null) {
             AABB above = living.getBoundingBox().inflate(1.2, 2.8, 1.2);
             for (Entity candidate : level.getEntities(living, above)) {
+                if (!isHologramOwnedByMob(level, living, candidate)) {
+                    continue;
+                }
                 String raw = readEntityLabelText(candidate);
                 if (raw != null && !raw.isBlank()) {
                     String clean = stripFormatting(raw);
@@ -1795,9 +1957,22 @@ public final class DropTrackerEngine {
                     return true;
                 }
             }
+            for (Entity passenger : living.getPassengers()) {
+                String raw = readEntityLabelText(passenger);
+                if (raw != null && !raw.isBlank()) {
+                    String clean = stripFormatting(raw);
+                    if (ELITE_NAME_PATTERN.matcher(clean).find()
+                            || ELITE_VARIANT_FALLBACK_PATTERN.matcher(clean.trim()).find()) {
+                        return true;
+                    }
+                }
+            }
             if (level != null) {
                 AABB above = living.getBoundingBox().inflate(1.2, 2.8, 1.2);
                 for (Entity candidate : level.getEntities(living, above)) {
+                    if (!isHologramOwnedByMob(level, living, candidate)) {
+                        continue;
+                    }
                     String raw = readEntityLabelText(candidate);
                     if (raw != null && !raw.isBlank()) {
                         String clean = stripFormatting(raw);
@@ -1856,21 +2031,30 @@ public final class DropTrackerEngine {
 
     private KillWindow findBestInventoryKillWindow(long detectedAtMs) {
         long windowMs = ClientConfig.INVENTORY_DROP_ATTRIBUTION_WINDOW_MS.get();
-        KillWindow best = null;
-        long bestDelta = Long.MAX_VALUE;
+        KillWindow bestPast = null;
+        long bestPastDelta = Long.MAX_VALUE;
+        KillWindow bestFuture = null;
+        long bestFutureDelta = Long.MAX_VALUE;
         for (int i = activeKillWindows.size() - 1; i >= 0; i--) {
             KillWindow kw = activeKillWindows.get(i);
             if (!kw.canAcceptInventoryDrop(detectedAtMs, windowMs)) {
                 continue;
             }
-            long delta = Math.abs(detectedAtMs - kw.killedAtMs);
-            if (best == null || delta < bestDelta
-                    || (delta == bestDelta && kw.killedAtMs <= detectedAtMs && best.killedAtMs > detectedAtMs)) {
-                best = kw;
-                bestDelta = delta;
+            if (kw.killedAtMs <= detectedAtMs) {
+                long delta = detectedAtMs - kw.killedAtMs;
+                if (bestPast == null || delta < bestPastDelta) {
+                    bestPast = kw;
+                    bestPastDelta = delta;
+                }
+            } else {
+                long delta = kw.killedAtMs - detectedAtMs;
+                if (bestFuture == null || delta < bestFutureDelta) {
+                    bestFuture = kw;
+                    bestFutureDelta = delta;
+                }
             }
         }
-        return best;
+        return bestPast != null ? bestPast : bestFuture;
     }
 
     private KillWindow promotePendingDespawnNear(Vec3 pos, double maxRadiusSq, long now) {
@@ -1879,23 +2063,69 @@ public final class DropTrackerEngine {
             PendingDespawnKill pending = it.next();
             if (now - pending.leftAtMs <= 3000L && pending.mob.lastPos.distanceToSqr(pos) <= maxRadiusSq) {
                 it.remove();
-                recordMobKill(pending.mob, now);
+                recordMobKill(pending.mob, pending.leftAtMs);
                 return activeKillWindows.get(activeKillWindows.size() - 1);
             }
         }
         return null;
     }
 
-    private KillWindow promoteMostRecentPendingDespawn(long now) {
+    private KillWindow promoteMostRecentPendingDespawn(long detectedAtMs) {
+        int bestIdx = -1;
+        PendingDespawnKill best = null;
+        long bestDelta = Long.MAX_VALUE;
         for (int i = pendingDespawnKills.size() - 1; i >= 0; i--) {
             PendingDespawnKill pending = pendingDespawnKills.get(i);
-            if (Math.abs(now - pending.leftAtMs) <= 3000L) {
-                pendingDespawnKills.remove(i);
-                recordMobKill(pending.mob, now);
-                return activeKillWindows.get(activeKillWindows.size() - 1);
+            if (detectedAtMs < pending.leftAtMs - PRE_KILL_INVENTORY_BUFFER_MS
+                    || detectedAtMs - pending.leftAtMs > 3000L) {
+                continue;
+            }
+            long delta = Math.abs(detectedAtMs - pending.leftAtMs);
+            boolean better = best == null
+                    || (pending.damagedOrEngaged && !best.damagedOrEngaged)
+                    || (pending.damagedOrEngaged == best.damagedOrEngaged && delta < bestDelta);
+            if (better) {
+                best = pending;
+                bestIdx = i;
+                bestDelta = delta;
             }
         }
+        if (best != null) {
+            pendingDespawnKills.remove(bestIdx);
+            recordMobKill(best.mob, best.leftAtMs);
+            return activeKillWindows.get(activeKillWindows.size() - 1);
+        }
         return null;
+    }
+
+    private RecentDeathSound consumeMatchingDeathSound(Vec3 pos, String mobId, String mobName, long now) {
+        double maxDistSq = 30.25; // 5.5 blocks
+        RecentDeathSound best = null;
+        double bestDistSq = maxDistSq;
+        for (RecentDeathSound sound : recentDeathSounds) {
+            if (sound.consumed || now - sound.playedAtMs > 1500L) {
+                continue;
+            }
+            if (sound.entityHint != null && !doesSoundHintMatchMob(sound.entityHint, mobId, mobName)) {
+                continue;
+            }
+            double distSq = sound.pos.distanceToSqr(pos);
+            if (distSq <= bestDistSq) {
+                bestDistSq = distSq;
+                best = sound;
+            }
+        }
+        if (best != null) {
+            best.consumed = true;
+        }
+        return best;
+    }
+
+    private void recordUncreditedNearbyDeath(int entityId, String mobName, String mobId, boolean elite, long now) {
+        if (mobName == null || mobName.isBlank()) {
+            return;
+        }
+        recentUncreditedDeaths.putIfAbsent(entityId, new UncreditedDeath(entityId, mobName, mobId, elite, now));
     }
 
     private void pruneExpiredState(long now) {
@@ -1903,7 +2133,9 @@ public final class DropTrackerEngine {
                 Math.max(ClientConfig.DROP_ATTRIBUTION_WINDOW_MS.get(), ClientConfig.INVENTORY_DROP_ATTRIBUTION_WINDOW_MS.get()),
                 5000L);
         activeKillWindows.removeIf(kw -> now - kw.killedAtMs > killWindowExpireMs);
-        pendingDespawnKills.removeIf(p -> now - p.leftAtMs > 3500L);
+        pendingDespawnKills.removeIf(p -> now - p.leftAtMs > killWindowExpireMs);
+        recentDeathSounds.removeIf(s -> s.consumed || now - s.playedAtMs > 1500L);
+        recentUncreditedDeaths.entrySet().removeIf(e -> now - e.getValue().diedAtMs > killWindowExpireMs);
         recentWorldPickups.removeIf(p -> now - p.pickedUpAtMs > 1000L);
         recentUseRemainders.entrySet().removeIf(e -> now - e.getValue() > CONSUMABLE_REMAINDER_SUPPRESS_MS);
         nearbyMobSnapshots.entrySet().removeIf(e -> now - e.getValue().lastSeenAtMs > 5000L);
@@ -2235,41 +2467,60 @@ public final class DropTrackerEngine {
         String nameB = mobNameB == null ? "" : mobNameB.trim();
         String idA = mobIdA == null ? "" : mobIdA.trim();
         String idB = mobIdB == null ? "" : mobIdB.trim();
-        if (nameA.equalsIgnoreCase(nameB)) {
-            return idA.equalsIgnoreCase(idB);
-        }
-        if (!eliteA && !idA.isEmpty() && idA.equalsIgnoreCase(idB)) {
-            return sharesTrailingBasePhrase(nameA, nameB, !idA.toLowerCase(Locale.ROOT).startsWith("minecraft:"));
-        }
-        return false;
+        return nameA.equalsIgnoreCase(nameB) && idA.equalsIgnoreCase(idB);
     }
 
     private List<String> collectAmbiguousInventoryCandidates(KillWindow matched, long detectedAtMs, long now) {
         Set<String> candidates = new LinkedHashSet<>();
-        boolean hasOtherSpecies = false;
+        List<KillWindow> conflictingWindows = new ArrayList<>();
+        boolean hasOtherSpecies = matched.ambiguousOverlap;
         candidates.add(matched.mobName);
         long inventoryWindowMs = ClientConfig.INVENTORY_DROP_ATTRIBUTION_WINDOW_MS.get();
+        boolean matchedIsFutureKill = matched.killedAtMs > detectedAtMs;
+
         for (KillWindow kw : activeKillWindows) {
             if (kw == matched) {
                 continue;
             }
-            if (Math.abs(kw.killedAtMs - matched.killedAtMs) <= MULTI_MOB_AMBIGUITY_WINDOW_MS
-                    && kw.canAcceptInventoryDrop(detectedAtMs, inventoryWindowMs)
-                    && !isSameMobType(kw.mobName, kw.mobId, kw.elite, matched.mobName, matched.mobId, matched.elite)) {
+            if (isSameMobType(kw.mobName, kw.mobId, kw.elite, matched.mobName, matched.mobId, matched.elite)) {
+                continue;
+            }
+            boolean eligibleOverlap = kw.canAcceptInventoryDrop(detectedAtMs, inventoryWindowMs);
+            boolean earlierKillBeforeFutureMatch = matchedIsFutureKill
+                    && kw.killedAtMs <= detectedAtMs
+                    && kw.isWithinRawInventoryWindow(detectedAtMs, inventoryWindowMs);
+            if (eligibleOverlap || earlierKillBeforeFutureMatch) {
                 hasOtherSpecies = true;
                 candidates.add(kw.mobName);
+                conflictingWindows.add(kw);
             }
         }
         for (PendingDespawnKill pending : pendingDespawnKills) {
-            if (now - pending.leftAtMs <= MULTI_MOB_AMBIGUITY_WINDOW_MS
-                    && Math.abs(pending.leftAtMs - matched.killedAtMs) <= MULTI_MOB_AMBIGUITY_WINDOW_MS
+            if (detectedAtMs >= pending.leftAtMs - PRE_KILL_INVENTORY_BUFFER_MS
+                    && detectedAtMs - pending.leftAtMs <= inventoryWindowMs
                     && !isSameMobType(pending.mob.mobName, pending.mob.mobId, pending.mob.elite,
                             matched.mobName, matched.mobId, matched.elite)) {
                 hasOtherSpecies = true;
                 candidates.add(pending.mob.mobName);
             }
         }
-        return hasOtherSpecies ? List.copyOf(candidates) : List.of();
+        for (UncreditedDeath ud : recentUncreditedDeaths.values()) {
+            if (detectedAtMs >= ud.diedAtMs - PRE_KILL_INVENTORY_BUFFER_MS
+                    && detectedAtMs - ud.diedAtMs <= inventoryWindowMs
+                    && !isSameMobType(ud.mobName, ud.mobId, ud.elite,
+                            matched.mobName, matched.mobId, matched.elite)) {
+                hasOtherSpecies = true;
+                candidates.add(ud.mobName);
+            }
+        }
+        if (hasOtherSpecies) {
+            matched.ambiguousOverlap = true;
+            for (KillWindow conflict : conflictingWindows) {
+                conflict.ambiguousOverlap = true;
+            }
+            return List.copyOf(candidates);
+        }
+        return List.of();
     }
 
     private List<String> collectAmbiguousWorldCandidates(Vec3 itemPos, KillWindow matched, double maxRadiusSq) {
@@ -2323,6 +2574,9 @@ public final class DropTrackerEngine {
         nearby.sort(Comparator.comparingDouble(e -> hologramAlignmentScore(living, e)));
 
         for (Entity candidate : nearby) {
+            if (!isHologramOwnedByMob(level, living, candidate)) {
+                continue;
+            }
             String parsed = extractHologramLabel(candidate);
             if (!parsed.isBlank()) {
                 return new ResolvedName(parsed, true);
@@ -2334,6 +2588,43 @@ public final class DropTrackerEngine {
             return new ResolvedName(formatEntityIdFallback(BuiltInRegistries.ENTITY_TYPE.getKey(living.getType()).getPath()), false);
         }
         return new ResolvedName(fallback, false);
+    }
+
+    private static boolean isHologramOwnedByMob(ClientLevel level, LivingEntity living, Entity candidate) {
+        if (candidate == null || living == null) {
+            return false;
+        }
+        if (!(candidate instanceof Display.TextDisplay)
+                && !(candidate instanceof ArmorStand stand && stand.hasCustomName() && stand.getCustomName() != null)) {
+            return false;
+        }
+        Entity vehicle = candidate.getVehicle();
+        if (vehicle != null) {
+            return vehicle == living;
+        }
+        double dx = candidate.getX() - living.getX();
+        double dz = candidate.getZ() - living.getZ();
+        double maxHoriz = Math.max(0.75, living.getBbWidth() * 0.65);
+        if (dx * dx + dz * dz > maxHoriz * maxHoriz) {
+            return false;
+        }
+        if (candidate.getY() < living.getY() + living.getBbHeight() * 0.3
+                || candidate.getY() > living.getY() + living.getBbHeight() + 2.2) {
+            return false;
+        }
+        if (level != null) {
+            double selfScore = hologramAlignmentScore(living, candidate);
+            AABB checkBox = candidate.getBoundingBox().inflate(1.5, 2.5, 1.5);
+            for (LivingEntity other : level.getEntitiesOfClass(LivingEntity.class, checkBox, DropTrackerEngine::isTrackableEntityType)) {
+                if (other == living || !other.isAlive()) {
+                    continue;
+                }
+                if (hologramAlignmentScore(other, candidate) + 0.05 < selfScore) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static double hologramAlignmentScore(LivingEntity living, Entity candidate) {
